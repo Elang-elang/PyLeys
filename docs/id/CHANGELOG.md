@@ -9,6 +9,12 @@ Semua perubahan penting pada PyLeys dicatat di sini. Format mengikuti
 [Keep a Changelog](https://keepachangelog.com/), dan versioning mengikuti
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a2] - 2026-11-29
+
+### Fixed
+
+- Kode dokumentasi, README.md bermasalah dalam menampilkan dokumentasi.
+
 ## [0.1.0a1] - 2026-11-29
 
 ### Ditambahkan

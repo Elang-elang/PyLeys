@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyleys"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Async Python client for the WhatsApp Web protocol, inspired by Baileys."
 readme = "README.md"
 requires-python = ">=3.11"

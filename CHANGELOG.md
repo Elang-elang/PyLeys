@@ -9,6 +9,12 @@ All notable changes to PyLeys are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a2] - 2026-11-29
+
+### Fixed
+
+- Documentation code, README.md is problematic for displaying documentation.
+
 ## [0.1.0a1] - 2026-11-29
 
 ### Added
