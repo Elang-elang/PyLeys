@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/pyleys"><img src="https://img.shields.io/pypi/v/pyleys.svg?label=PyPI"></a>
+  <br>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?style=for-the-badge&logo=python&logoColor=white">
   <img alt="MIT License" src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge">
   <img alt="Actively developed" src="https://img.shields.io/badge/Status-actively%20developed-16a34a?style=for-the-badge">
