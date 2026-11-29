@@ -10,6 +10,7 @@ from ..exceptions import AuthError
 from ..utils import json as bufferjson
 from .creds import AuthenticationCreds
 from .serde import creds_from_dict
+from .state import SignalKeyStore
 from .utils import init_auth_creds
 
 _FILE_LOCKS: dict[Path, asyncio.Lock] = {}
@@ -96,7 +97,7 @@ class MultiFileAuthState:
     def __init__(self, folder: Path, creds: AuthenticationCreds) -> None:
         self.folder = folder
         self.creds = creds
-        self.keys = MultiFileKeyStore(folder)
+        self.keys: SignalKeyStore = MultiFileKeyStore(folder)
 
     @classmethod
     async def load(cls, folder: str | Path) -> MultiFileAuthState:

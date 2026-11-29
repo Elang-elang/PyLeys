@@ -237,15 +237,15 @@ def extract_message_text(msg: Any) -> str | None:
                             parsed.get("id") or parsed.get("selected_id") or native.paramsJson
                         )
                 except (TypeError, ValueError):
-                    return native.paramsJson
-            return response.body.text or "[interactive response]"
+                    return str(native.paramsJson)
+            return str(response.body.text or "[interactive response]")
         if has_field_fn("botForwardedMessage"):
             forwarded = msg.botForwardedMessage
             if forwarded.HasField("message") and forwarded.message.HasField("richResponseMessage"):
                 rich = forwarded.message.richResponseMessage
                 for part in rich.submessages:
                     if part.messageText:
-                        return part.messageText
+                        return str(part.messageText)
                 return "[rich response]"
 
     # Documents (caption if any, otherwise a filename/title placeholder).

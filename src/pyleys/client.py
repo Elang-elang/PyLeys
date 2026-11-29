@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, Unpack, cast, overload
 
 from .auth.backends import SingleFileAuthState, SQLiteAuthState
-from .auth.state import AuthenticationState
+from .auth.state import AuthenticationState, AuthStatePersistence
 from .auth.store import MultiFileAuthState
 from .crypto.aes import aes_decrypt_gcm, aes_encrypt_gcm
 from .crypto.hkdf import hkdf_sha256
@@ -66,7 +66,6 @@ from .store import ChatInfo, ContactInfo, InMemoryStore, MessageInfo, SQLiteStor
 from .types import (
     DecryptedMessage,
     EventHandler,
-    EventName,
     MediaUpdate,
     MessageContent,
     SendOptions,
@@ -76,8 +75,6 @@ from .utils.events import Listener
 from .wabinary import S_WHATSAPP_NET
 from .wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from .wabinary.types import BinaryNode
-
-HandlerT = TypeVar("HandlerT", bound=Listener)
 
 if TYPE_CHECKING:
     from .proto.WAProto_pb2 import Message as WAProtoMessage
@@ -443,6 +440,7 @@ class WhatsAppClient:
 
         if not self.auth.creds.registered and self.auth.creds.me is None:
             return await self.request_pairing_code(phone_number)
+        return None
 
     async def disconnect(self) -> None:
         """Close the WebSocket and stop background connection tasks."""
@@ -497,13 +495,7 @@ class WhatsAppClient:
     ) -> None: ...
 
     @overload
-    def on(self, event: EventName) -> Callable[[HandlerT], HandlerT]: ...
-
-    @overload
-    def on(self, event: EventName, listener: Listener) -> None: ...
-
-    @overload
-    def on(self, event: str) -> Callable[[HandlerT], HandlerT]: ...
+    def on(self, event: str) -> Callable[[Listener], Listener]: ...
 
     @overload
     def on(self, event: str, listener: Listener) -> None: ...
@@ -561,13 +553,7 @@ class WhatsAppClient:
     ) -> None: ...
 
     @overload
-    def once(self, event: EventName) -> Callable[[HandlerT], HandlerT]: ...
-
-    @overload
-    def once(self, event: EventName, listener: Listener) -> None: ...
-
-    @overload
-    def once(self, event: str) -> Callable[[HandlerT], HandlerT]: ...
+    def once(self, event: str) -> Callable[[Listener], Listener]: ...
 
     @overload
     def once(self, event: str, listener: Listener) -> None: ...
@@ -669,7 +655,7 @@ class WhatsAppClient:
         if not work:
 
             def decorator(work: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
-                return self.socket.event.create_buffered_function(work)
+                return self.socket.events.create_buffered_function(work)
 
             return decorator
         return self.socket.events.create_buffered_function(work)
@@ -809,10 +795,14 @@ class WhatsAppClient:
 
         alt = self._jid_alt.get(base)
         lookup_jids = list(dict.fromkeys((base, alt or "")))
-        contacts = [self.store.get_contact(key) for key in lookup_jids if key]
-        contacts = [contact for contact in contacts if contact is not None]
-        chats = [self.store.get_chat(key) for key in lookup_jids if key]
-        chats = [chat for chat in chats if chat is not None]
+        contacts: list[ContactInfo] = [
+            contact
+            for key in lookup_jids
+            if key and (contact := self.store.get_contact(key)) is not None
+        ]
+        chats: list[ChatInfo] = [
+            chat for key in lookup_jids if key and (chat := self.store.get_chat(key)) is not None
+        ]
         if not contacts and not chats:
             return None
         if (
@@ -1469,16 +1459,17 @@ class WhatsAppClient:
             raise ValueError("jid must identify a WhatsApp user")
 
         alternate = self._jid_alt.get(normalized)
+        phone_jid: str | None
+        lid_jid: str | None
         if decoded.server in {"lid", "hosted.lid"}:
             lid_jid = normalized
             phone_jid = alternate
         else:
             phone_jid = normalized
+            alternate_decoded = jid_decode(alternate) if alternate else None
             lid_jid = (
                 alternate
-                if alternate
-                and jid_decode(alternate)
-                and jid_decode(alternate).server in {"lid", "hosted.lid"}
+                if alternate_decoded and alternate_decoded.server in {"lid", "hosted.lid"}
                 else None
             )
         if not lid_jid:
@@ -1928,17 +1919,23 @@ class WhatsAppClient:
         result = await self._wmex_query(
             {"newsletter_id": jid}, "9783111038412085", "xwa2_newsletter_subscribers"
         )
-        if not isinstance(result, dict) or not isinstance(result.get("subscribers"), int):
+        if not isinstance(result, dict):
             raise TransportError("WhatsApp returned invalid newsletter subscriber count")
-        return result["subscribers"]
+        subscribers = result.get("subscribers")
+        if not isinstance(subscribers, int):
+            raise TransportError("WhatsApp returned invalid newsletter subscriber count")
+        return subscribers
 
     async def newsletter_admin_count(self, jid: str) -> int:
         result = await self._wmex_query(
             {"newsletter_id": jid}, "7130823597031706", "xwa2_newsletter_admin"
         )
-        if not isinstance(result, dict) or not isinstance(result.get("admin_count"), int):
+        if not isinstance(result, dict):
             raise TransportError("WhatsApp returned invalid newsletter admin count")
-        return result["admin_count"]
+        admin_count = result.get("admin_count")
+        if not isinstance(admin_count, int):
+            raise TransportError("WhatsApp returned invalid newsletter admin count")
+        return admin_count
 
     async def newsletter_follow(self, jid: str) -> Any:
         return await self._wmex_query(
@@ -2379,12 +2376,12 @@ class WhatsAppClient:
         Returns the generated message ID.
         """
         if isinstance(content, str):
-            message: dict[str, Any] = {"text": content}
+            content_map: dict[str, Any] = {"text": content}
         elif isinstance(content, Mapping):
-            message = dict(content)
+            content_map = dict(content)
         else:
             raise TypeError("content must be text or a message mapping")
-        if any(not isinstance(key, str) for key in message):
+        if any(not isinstance(key, str) for key in content_map):
             raise TypeError("message mapping keys must be strings")
 
         kinds = (
@@ -2417,7 +2414,7 @@ class WhatsAppClient:
             "contact",
             "contacts",
         )
-        selected = [kind for kind in kinds if kind in message]
+        selected = [kind for kind in kinds if kind in content_map]
         if len(selected) != 1:
             raise ValueError("content must contain exactly one message type")
         kind = selected[0]
@@ -2428,8 +2425,8 @@ class WhatsAppClient:
                 UserWarning,
                 stacklevel=2,
             )
-        value = message[kind]
-        options = {key: message[key] for key in set(message) - {kind}}
+        value = content_map[kind]
+        options = {key: content_map[key] for key in set(content_map) - {kind}}
         options.update(send_options or {})
         if kw_send_options:
             options.update(kw_send_options)
@@ -6280,6 +6277,7 @@ async def make_wa_client(
     selected = sum(value is not None for value in (auth_folder, auth_file, auth_database))
     if selected > 1:
         raise ValueError("choose only one of auth_folder, auth_file, or auth_database")
+    auth_state: AuthStatePersistence
     if auth_file is not None:
         client, auth_state = await WhatsAppClient.from_auth_file(
             auth_file, socket=config, store_path=store_path

@@ -64,6 +64,7 @@ def extract_community_metadata(response: BinaryNode) -> CommunityMetadata:
 
     parent = _child(community, "parent")
     default_chat = _child(community, "default_sub_community")
+    linked_parent_node = _child(community, "linked_parent")
     participants = [
         CommunityParticipant(id=node.attrs["jid"], admin=node.attrs.get("type"))
         for node in _children(community, "participant")
@@ -74,11 +75,7 @@ def extract_community_metadata(response: BinaryNode) -> CommunityMetadata:
         subject=community.attrs.get("subject", ""),
         description=description,
         description_id=description_node.attrs.get("id") if description_node else None,
-        linked_parent=(
-            _child(community, "linked_parent").attrs.get("jid")
-            if _child(community, "linked_parent")
-            else None
-        ),
+        linked_parent=linked_parent_node.attrs.get("jid") if linked_parent_node else None,
         general_chat_jid=default_chat.attrs.get("jid") if default_chat else None,
         is_community=parent is not None,
         is_announcement=_child(community, "default_sub_community") is not None,

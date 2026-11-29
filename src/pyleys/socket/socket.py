@@ -544,9 +544,9 @@ class WASocket:
 
             gid = jid_encode(gid, "g.us")
 
-        addressing_mode = group.attrs.get("addressing_mode") or "lid"
-        if addressing_mode not in ("lid", "pn"):
-            addressing_mode = "lid"
+        addressing_mode: Literal["lid", "pn"] = (
+            "pn" if group.attrs.get("addressing_mode") == "pn" else "lid"
+        )
 
         eph = None
         eph_node = _child(group, "ephemeral")
@@ -573,6 +573,7 @@ class WASocket:
             )
 
         description_node = _child(group, "description")
+        member_add_mode = _child(group, "member_add_mode")
         body_node = _child(description_node, "body")
         description_body = body_node.content if body_node else None
         description = (
@@ -593,10 +594,7 @@ class WASocket:
             participants=parts,
             member_add_mode=(
                 "all_member_add"
-                if (
-                    _child(group, "member_add_mode")
-                    and _child(group, "member_add_mode").content == "all_member_add"
-                )
+                if member_add_mode is not None and member_add_mode.content == "all_member_add"
                 else "admin_add"
             ),
             join_approval_mode=_child(group, "membership_approval_mode") is not None,
