@@ -43,8 +43,10 @@ representing the project in public spaces.
 
 ## Enforcement
 
-To report unacceptable behavior, contact the repository owner via their GitHub profile. If you feel unsafe
-reporting publicly, do not open a public issue.
+PyLeys is maintained at `Elang-elang/PyLeys`. Report unacceptable behavior
+privately to the project maintainer or through the repository's private
+reporting mechanism. Do not publish sensitive reports or personal information in
+a public space.
 
 ## Attribution
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pyaileys.messages import decode_wa_message_bytes, encode_wa_message_bytes
+from pyleys.messages import decode_wa_message_bytes, encode_wa_message_bytes
 
 
 def test_wa_message_padding_roundtrip() -> None:

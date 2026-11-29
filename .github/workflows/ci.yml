@@ -34,7 +34,7 @@ jobs:
 
       - name: Type check (mypy)
         run: |
-          mypy src/pyaileys
+          mypy src/pyleys
 
       - name: Run tests
         run: |

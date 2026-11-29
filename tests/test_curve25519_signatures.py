@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from pyaileys.auth.utils import init_auth_creds
-from pyaileys.crypto.curve import DefaultCurve25519Provider
+from pyleys.auth.utils import init_auth_creds
+from pyleys.crypto.curve import DefaultCurve25519Provider
 
 
 def test_curve25519_signature_known_vector() -> None:

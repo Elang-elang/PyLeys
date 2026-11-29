@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from ..defaults import DEFAULT_WS_URL, BrowserIdentity, Browsers
+
+
+@dataclass(slots=True)
+class SocketConfig:
+    """WebSocket identity, timing, history-sync, and reconnect settings.
+
+    ``browser`` is the WhatsApp Web client identity tuple. Timeout and interval
+    values are expressed in seconds.
+    """
+
+    ws_url: str = DEFAULT_WS_URL
+    version: tuple[int, int, int] = (2, 3000, 1043857760)
+    browser: BrowserIdentity = field(default_factory=Browsers.mac_os)
+    country_code: str = "US"
+
+    connect_timeout_s: float = 20.0
+    keep_alive_interval_s: float = 30.0
+    auto_reconnect: bool = True
+    reconnect_delay_s: float = 1.0
+    reconnect_max_delay_s: float = 30.0
+
+    sync_full_history: bool = True
+    verify_certificates: bool = True
+
+    headers: dict[str, str] = field(default_factory=dict)

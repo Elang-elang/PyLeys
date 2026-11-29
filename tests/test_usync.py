@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pyaileys.usync import (
+from pyleys.usync import (
     USyncDevice,
     USyncDevicesResult,
     USyncUserResult,
@@ -8,7 +8,7 @@ from pyaileys.usync import (
     extract_device_jids,
     parse_usync_result,
 )
-from pyaileys.wabinary.types import BinaryNode
+from pyleys.wabinary.types import BinaryNode
 
 
 def _child(node: BinaryNode, tag: str) -> BinaryNode | None:

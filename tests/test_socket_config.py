@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pyaileys.socket_config import SocketConfig
+from pyleys.socket import SocketConfig
 
 
 def test_default_config_advertises_current_baileys_web_version() -> None:

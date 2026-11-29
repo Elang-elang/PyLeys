@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from pyaileys.auth.state import AuthenticationState
-from pyaileys.auth.utils import init_auth_creds
-from pyaileys.crypto.curve import DefaultCurve25519Provider
-from pyaileys.signal.repository import PreKeyBundle, PreKeyBundleKey, SignalRepository
-from pyaileys.signal.util import signal_pubkey
+from pyleys.auth.state import AuthenticationState
+from pyleys.auth.utils import init_auth_creds
+from pyleys.crypto.curve import DefaultCurve25519Provider
+from pyleys.signal.repository import PreKeyBundle, PreKeyBundleKey, SignalRepository
+from pyleys.signal.util import signal_pubkey
 
 
 class MemoryKeyStore:

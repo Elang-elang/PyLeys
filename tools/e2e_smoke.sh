@@ -101,7 +101,7 @@ if [[ ! -f "$CLI_ABS" ]]; then
   exit 2
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pyaileys-e2e.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pyleys-e2e.XXXXXX")"
 cleanup() {
   if [[ "$KEEP_TMP" == "1" ]]; then
     echo "kept temp dir: $TMP_DIR"

@@ -8,7 +8,7 @@ from os import environ
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "src" / "pyaileys" / "wabinary" / "constants.py"
+OUT = ROOT / "src" / "pyleys" / "wabinary" / "constants.py"
 
 
 def _extract_between(text: str, start_pat: str, end_pat: str) -> str:

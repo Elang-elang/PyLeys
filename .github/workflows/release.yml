@@ -29,7 +29,7 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
-          mypy src/pyaileys
+          mypy src/pyleys
           pytest -q
 
       - name: Validate tag matches version
@@ -53,11 +53,11 @@ jobs:
           if project_version != version:
               raise SystemExit(f"pyproject.toml version {project_version!r} does not match tag {version!r}")
 
-          t = Path("src/pyaileys/__init__.py").read_text("utf-8")
+          t = Path("src/pyleys/__init__.py").read_text("utf-8")
           m2 = re.search(r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", t, re.M)
           init_version = m2.group(1) if m2 else None
           if init_version != version:
-              raise SystemExit(f"src/pyaileys/__init__.py __version__ {init_version!r} does not match tag {version!r}")
+              raise SystemExit(f"src/pyleys/__init__.py __version__ {init_version!r} does not match tag {version!r}")
 
           print(f"Version OK: {version}")
           PY
@@ -79,7 +79,7 @@ jobs:
       id-token: write
     environment:
       name: pypi
-      url: https://pypi.org/project/pyaileys/
+      url: https://pypi.org/project/pyleys/
     steps:
       - name: Download dist artifacts
         uses: actions/download-artifact@v4

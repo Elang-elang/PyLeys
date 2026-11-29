@@ -5,12 +5,12 @@ from typing import Any
 
 import pytest
 
-from pyaileys import store as store_module
-from pyaileys.auth.creds import Contact
-from pyaileys.auth.state import AuthenticationState
-from pyaileys.auth.utils import init_auth_creds
-from pyaileys.client import WhatsAppClient
-from pyaileys.store import ChatInfo, ContactInfo, MessageInfo
+from pyleys import store as store_module
+from pyleys.auth.creds import Contact
+from pyleys.auth.state import AuthenticationState
+from pyleys.auth.utils import init_auth_creds
+from pyleys.client import WhatsAppClient
+from pyleys.store import ChatInfo, ContactInfo, MessageInfo
 
 SQLiteStore: Any = getattr(store_module, "SQLiteStore", None)
 
@@ -28,7 +28,7 @@ class MemoryKeyStore:
 
 def test_sqlite_store_restores_chats_contacts_and_history_anchors(tmp_path: Path) -> None:
     assert SQLiteStore is not None
-    path = tmp_path / "pyaileys.sqlite3"
+    path = tmp_path / "pyleys.sqlite3"
     store = SQLiteStore(path)
     store.upsert_chat(ChatInfo(jid="test-group@g.us", name="Example group"))
     store.upsert_contact(ContactInfo(jid="test-user@s.whatsapp.net", name="Example user"))
@@ -66,14 +66,14 @@ async def test_auth_folder_client_uses_persistent_store_by_default(tmp_path: Pat
     client, _ = await WhatsAppClient.from_auth_folder(str(auth_dir))
 
     assert isinstance(client.store, SQLiteStore)
-    assert client.store.path == auth_dir / "pyaileys.sqlite3"
+    assert client.store.path == auth_dir / "pyleys.sqlite3"
     client.store.close()
 
 
 @pytest.mark.asyncio
 async def test_persisted_anchor_allows_safe_history_request_after_restart(tmp_path: Path) -> None:
     assert SQLiteStore is not None
-    path = tmp_path / "pyaileys.sqlite3"
+    path = tmp_path / "pyleys.sqlite3"
     SQLiteStore(path).add_message(
         MessageInfo(
             id="oldest-message",

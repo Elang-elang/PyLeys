@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from pyaileys.auth.creds import Contact
-from pyaileys.auth.state import AuthenticationState
-from pyaileys.auth.utils import init_auth_creds
-from pyaileys.client import WhatsAppClient
+from pyleys.auth.creds import Contact
+from pyleys.auth.state import AuthenticationState
+from pyleys.auth.utils import init_auth_creds
+from pyleys.client import WhatsAppClient
 
 
 class MemoryKeyStore:

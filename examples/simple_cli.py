@@ -1,5 +1,5 @@
 """
-Simple interactive CLI for pyaileys.
+Simple interactive CLI for pyleys.
 
 Demonstrates:
 - QR pairing + auth persistence
@@ -16,9 +16,9 @@ import asyncio
 import contextlib
 from pathlib import Path
 
-from pyaileys import WhatsAppClient
-from pyaileys.exceptions import SendRejectedError
-from pyaileys.socket import ConnectionUpdate
+from pyleys import WhatsAppClient
+from pyleys.exceptions import SendRejectedError
+from pyleys.socket import ConnectionUpdate
 
 
 async def _ainput(prompt: str) -> str:
@@ -109,7 +109,7 @@ async def main() -> None:
     client.on("creds.update", on_creds_update)
     client.on("message.decrypted", on_msg)
     client.on("message.decrypt_error", on_err)
-    client.on("history.sync", on_history)
+    client.on("messaging-history.set", on_history)
     client.on("app_state.sync", on_appsync)
     client.on("app_state.sync_warning", on_appsync_warn)
     client.on("app_state.sync_error", on_appsync_err)
@@ -264,7 +264,7 @@ async def main() -> None:
             jid = parts[0]
             text = parts[1]
             try:
-                mid = await client.send_text(jid, text, wait_ack=True)
+                mid = await client.send_message(jid, text, wait_ack=True)
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -351,7 +351,9 @@ async def main() -> None:
             path = parts[1]
             caption = parts[2] if len(parts) >= 3 else None
             try:
-                mid = await client.send_image_file(jid, path, caption=caption, wait_ack=True)
+                mid = await client.send_message(
+                    jid, {"image": Path(path), "caption": caption or ""}, wait_ack=True
+                )
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -371,7 +373,9 @@ async def main() -> None:
                 with contextlib.suppress(Exception):
                     seconds = int(parts[2])
             try:
-                mid = await client.send_voice_note_file(jid, path, seconds=seconds, wait_ack=True)
+                mid = await client.send_message(
+                    jid, {"voice_note": Path(path), "seconds": seconds or 0}, wait_ack=True
+                )
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -388,7 +392,9 @@ async def main() -> None:
             path = parts[1]
             caption = parts[2] if len(parts) >= 3 else None
             try:
-                mid = await client.send_document_file(jid, path, caption=caption, wait_ack=True)
+                mid = await client.send_message(
+                    jid, {"document": Path(path), "caption": caption or ""}, wait_ack=True
+                )
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -405,7 +411,9 @@ async def main() -> None:
             path = parts[1]
             caption = parts[2] if len(parts) >= 3 else None
             try:
-                mid = await client.send_video_file(jid, path, caption=caption, wait_ack=True)
+                mid = await client.send_message(
+                    jid, {"video": Path(path), "caption": caption or ""}, wait_ack=True
+                )
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -421,7 +429,7 @@ async def main() -> None:
             jid = parts[0]
             path = parts[1]
             try:
-                mid = await client.send_sticker_file(jid, path, wait_ack=True)
+                mid = await client.send_message(jid, {"sticker": Path(path)}, wait_ack=True)
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -439,8 +447,10 @@ async def main() -> None:
             display_name = parts[2] if len(parts) >= 3 else Path(path).stem
             try:
                 vcf = Path(path).expanduser().read_text("utf-8", errors="replace")
-                mid = await client.send_contact(
-                    jid, display_name=display_name, vcard=vcf, wait_ack=True
+                mid = await client.send_message(
+                    jid,
+                    {"contact": {"display_name": display_name, "vcard": vcf}},
+                    wait_ack=True,
                 )
                 print("sent:", mid)
             except SendRejectedError as e:
@@ -461,7 +471,7 @@ async def main() -> None:
                 for p in paths:
                     vcf = Path(p).expanduser().read_text("utf-8", errors="replace")
                     contacts.append((Path(p).stem, vcf))
-                mid = await client.send_contacts(jid, contacts, wait_ack=True)
+                mid = await client.send_message(jid, {"contacts": contacts}, wait_ack=True)
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -483,9 +493,10 @@ async def main() -> None:
                 continue
             name = parts[3] if len(parts) >= 4 else None
             try:
-                mid = await client.send_location(
-                    jid, latitude=lat, longitude=lng, name=name, wait_ack=True
-                )
+                location = {"latitude": lat, "longitude": lng}
+                if name:
+                    location["name"] = name
+                mid = await client.send_message(jid, {"location": location}, wait_ack=True)
                 print("sent:", mid)
             except SendRejectedError as e:
                 print(f"rejected: error={e.code} ack={e.ack_attrs}")

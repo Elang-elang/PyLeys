@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from pyaileys.wabinary import decode_binary_node, encode_binary_node
-from pyaileys.wabinary.types import BinaryNode
+from pyleys.wabinary import decode_binary_node, encode_binary_node
+from pyleys.wabinary.types import BinaryNode
 
 
 def test_encode_decode_roundtrip_simple_node() -> None:

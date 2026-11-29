@@ -197,8 +197,10 @@ cython_debug/
 # Local WhatsApp auth state (do not commit)
 /auth/
 /auth-*/
-pyaileys.sqlite3
-pyaileys.sqlite3-*
+manual_tests/whatsapp/auth*.json
+manual_tests/whatsapp/messages.sqlite3*
+pyleys.sqlite3
+pyleys.sqlite3-*
 
 # Cursor
 #  Cursor is an AI-powered code editor. `.cursorignore` specifies files/directories to

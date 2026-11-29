@@ -6,11 +6,10 @@ from typing import Any, cast
 
 import pytest
 
-from pyaileys.auth.state import AuthenticationState
-from pyaileys.auth.utils import init_auth_creds
-from pyaileys.exceptions import TransportError
-from pyaileys.socket import ConnectionUpdate, WASocket
-from pyaileys.socket_config import SocketConfig
+from pyleys.auth.state import AuthenticationState
+from pyleys.auth.utils import init_auth_creds
+from pyleys.exceptions import TransportError
+from pyleys.socket import ConnectionUpdate, SocketConfig, WASocket
 
 
 class MemoryKeyStore:

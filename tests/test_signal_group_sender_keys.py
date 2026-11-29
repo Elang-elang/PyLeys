@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from pyaileys.auth.state import AuthenticationState
-from pyaileys.auth.utils import init_auth_creds
-from pyaileys.messages import decode_wa_message_bytes, encode_wa_message_bytes
-from pyaileys.signal.repository import SignalRepository
+from pyleys.auth.state import AuthenticationState
+from pyleys.auth.utils import init_auth_creds
+from pyleys.messages import decode_wa_message_bytes, encode_wa_message_bytes
+from pyleys.signal.repository import SignalRepository
 
 
 class MemoryKeyStore:

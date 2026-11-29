@@ -4,9 +4,9 @@ import hashlib
 import hmac
 import json
 
-from pyaileys.appstate.keys import expand_app_state_keys
-from pyaileys.appstate.lthash import WAPATCH_INTEGRITY
-from pyaileys.appstate.processor import (
+from pyleys.appstate.keys import expand_app_state_keys
+from pyleys.appstate.lthash import WAPATCH_INTEGRITY
+from pyleys.appstate.processor import (
     HashState,
     b64_index,
     generate_content_mac,
@@ -14,8 +14,8 @@ from pyaileys.appstate.processor import (
     process_patch,
     process_snapshot,
 )
-from pyaileys.crypto.aes import aes_encrypt_cbc_pkcs7
-from pyaileys.proto import WAProto_pb2 as proto
+from pyleys.crypto.aes import aes_encrypt_cbc_pkcs7
+from pyleys.proto import WAProto_pb2 as proto
 
 
 def _make_record(

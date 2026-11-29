@@ -4,9 +4,9 @@ import base64
 
 import pytest
 
-from pyaileys.media import build_upload_url, decrypt_media_bytes, encrypt_media_bytes
-from pyaileys.messages.wa_message import extract_message_text
-from pyaileys.proto import WAProto_pb2 as proto
+from pyleys.media import build_upload_url, decrypt_media_bytes, encrypt_media_bytes
+from pyleys.messages.wa_message import extract_message_text
+from pyleys.proto import WAProto_pb2 as proto
 
 
 def test_encrypt_decrypt_media_roundtrip_with_mac_validation() -> None:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pyaileys.auth.store import MultiFileAuthState
+from pyleys.auth.store import MultiFileAuthState
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,5 @@
 """
-Kitchen-sink demo app for pyaileys.
+Kitchen-sink demo app for pyleys.
 
 This is intentionally "app-like" (interactive) so it exercises:
 - auth state load/save
@@ -24,11 +24,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from pyaileys import WhatsAppClient
-from pyaileys.exceptions import SendRejectedError
-from pyaileys.socket import ConnectionUpdate
-from pyaileys.wabinary import S_WHATSAPP_NET
-from pyaileys.wabinary.types import BinaryNode
+from pyleys import MessageUpsert, WhatsAppClient
+from pyleys.exceptions import SendRejectedError
+from pyleys.messages import extract_message_text
+from pyleys.socket import ConnectionUpdate
+from pyleys.wabinary import S_WHATSAPP_NET
+from pyleys.wabinary.types import BinaryNode
 
 
 def _fmt_bytes(b: bytes, *, max_hex: int = 32) -> str:
@@ -161,12 +162,14 @@ async def main() -> None:
     async def on_message(node: BinaryNode) -> None:
         print("\n[message]\n" + _format_node(node))
 
-    async def on_decrypted(ev: Any) -> None:
-        text = ev.get("text")
-        chat = ev.get("chat_jid")
-        sender = ev.get("sender_jid")
-        if text:
-            print(f"\n[decrypted] {chat} {sender}: {text}")
+    async def on_messages(upsert: MessageUpsert) -> None:
+        for message in upsert.messages:
+            text = extract_message_text(message.message)
+            if text:
+                print(
+                    f"\n[{upsert.type}] {message.key.remote_jid} "
+                    f"{message.key.participant or ''}: {text}"
+                )
 
     async def on_presence(node: BinaryNode) -> None:
         print("\n[presence]\n" + _format_node(node))
@@ -177,7 +180,7 @@ async def main() -> None:
     client.on("node.outgoing", on_outgoing)
     client.on("node.unhandled", on_unhandled)
     client.on("message", on_message)
-    client.on("message.decrypted", on_decrypted)
+    client.on("messages.upsert", on_messages)
     client.on("presence", on_presence)
 
     await client.connect()
@@ -286,7 +289,7 @@ async def main() -> None:
                 jid = parts[1]
                 text = parts[2]
                 try:
-                    mid = await client.send_text(jid, text, wait_ack=True)
+                    mid = await client.send_message(jid, text, wait_ack=True)
                     print("sent:", mid)
                 except SendRejectedError as e:
                     print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -301,7 +304,9 @@ async def main() -> None:
                 path = p[2]
                 caption = p[3] if len(p) >= 4 else None
                 try:
-                    mid = await client.send_image_file(jid, path, caption=caption, wait_ack=True)
+                    mid = await client.send_message(
+                        jid, {"image": Path(path), "caption": caption or ""}, wait_ack=True
+                    )
                     print("sent:", mid)
                 except SendRejectedError as e:
                     print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -319,8 +324,8 @@ async def main() -> None:
                     with contextlib.suppress(Exception):
                         seconds = int(p[3])
                 try:
-                    mid = await client.send_voice_note_file(
-                        jid, path, seconds=seconds, wait_ack=True
+                    mid = await client.send_message(
+                        jid, {"voice_note": Path(path), "seconds": seconds or 0}, wait_ack=True
                     )
                     print("sent:", mid)
                 except SendRejectedError as e:
@@ -336,7 +341,9 @@ async def main() -> None:
                 path = p[2]
                 caption = p[3] if len(p) >= 4 else None
                 try:
-                    mid = await client.send_document_file(jid, path, caption=caption, wait_ack=True)
+                    mid = await client.send_message(
+                        jid, {"document": Path(path), "caption": caption or ""}, wait_ack=True
+                    )
                     print("sent:", mid)
                 except SendRejectedError as e:
                     print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -352,8 +359,10 @@ async def main() -> None:
                 display_name = p[3] if len(p) >= 4 else Path(path).stem
                 try:
                     vcf = Path(path).expanduser().read_text("utf-8", errors="replace")
-                    mid = await client.send_contact(
-                        jid, display_name=display_name, vcard=vcf, wait_ack=True
+                    mid = await client.send_message(
+                        jid,
+                        {"contact": {"display_name": display_name, "vcard": vcf}},
+                        wait_ack=True,
                     )
                     print("sent:", mid)
                 except SendRejectedError as e:
@@ -372,7 +381,7 @@ async def main() -> None:
                     for pp in paths:
                         vcf = Path(pp).expanduser().read_text("utf-8", errors="replace")
                         contacts.append((Path(pp).stem, vcf))
-                    mid = await client.send_contacts(jid, contacts, wait_ack=True)
+                    mid = await client.send_message(jid, {"contacts": contacts}, wait_ack=True)
                     print("sent:", mid)
                 except SendRejectedError as e:
                     print(f"rejected: error={e.code} ack={e.ack_attrs}")
@@ -392,9 +401,10 @@ async def main() -> None:
                     continue
                 name = p[4] if len(p) >= 5 else None
                 try:
-                    mid = await client.send_location(
-                        jid, latitude=lat, longitude=lng, name=name, wait_ack=True
-                    )
+                    location = {"latitude": lat, "longitude": lng}
+                    if name:
+                        location["name"] = name
+                    mid = await client.send_message(jid, {"location": location}, wait_ack=True)
                     print("sent:", mid)
                 except SendRejectedError as e:
                     print(f"rejected: error={e.code} ack={e.ack_attrs}")

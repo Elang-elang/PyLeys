@@ -14,7 +14,7 @@ Implementation notes and tradeoffs.
 
 - [ ] Tests added/updated
 - [ ] `ruff check .` and `ruff format .` pass
-- [ ] `mypy src/pyaileys` passes
+- [ ] `mypy src/pyleys` passes
 - [ ] README/docs updated if needed
 - [ ] No secrets/auth state committed
 

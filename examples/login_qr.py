@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 from pathlib import Path
 
-from pyaileys import WhatsAppClient
+from pyleys import WhatsAppClient
 
 
 async def main() -> None:

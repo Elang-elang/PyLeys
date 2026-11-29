@@ -1,129 +1,286 @@
-# pyaileys
+<h1 align="center">PyLeys</h1>
 
-[![PyPI](https://img.shields.io/pypi/v/pyaileys.svg)](https://pypi.org/project/pyaileys/)
-[![Python Versions](https://img.shields.io/pypi/pyversions/pyaileys.svg)](https://pypi.org/project/pyaileys/)
-[![License](https://img.shields.io/pypi/l/pyaileys.svg)](LICENSE)
-[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
+<p align="center">
+  <em>Async Python client for the WhatsApp Web Multi-Device protocol, inspired by Baileys.</em>
+</p>
 
-Async WhatsApp Web (Multi-Device) protocol client in pure Python, inspired by Baileys.
+<p align="center">
+  <a href="docs/en/README.md"><b>English</b></a> ·
+  <a href="docs/id/README.md">Bahasa Indonesia</a>
+</p>
 
-## What This Is
+<p align="center">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?style=for-the-badge&logo=python&logoColor=white">
+  <img alt="MIT License" src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge">
+  <img alt="Actively developed" src="https://img.shields.io/badge/Status-actively%20developed-16a34a?style=for-the-badge">
+  <a href="https://github.com/astral-sh/ruff"><img alt="Ruff" src="https://img.shields.io/badge/Style-ruff-261230?style=for-the-badge"></a>
+</p>
 
-- WebSocket protocol client (no browser automation)
-- QR pairing + multi-device session persistence (Baileys-like auth folder)
+PyLeys is an async Python client for the WhatsApp Web Multi-Device protocol,
+inspired by Baileys and focused on a broad, Pythonic public API and event model.
+
+## Contents
+
+- [What this is](#what-this-is)
+- [Capabilities and limitations](#capabilities-and-limitations)
+- [Installation](#installation)
+- [Quickstart](#quickstart)
+- [Events](#events)
+- [Sending messages](#sending-messages)
+- [Authentication and cache](#authentication-and-cache)
+- [Groups, communities, and calls](#groups-communities-and-calls)
+- [Project layout](#project-layout)
+- [Examples](#examples)
+- [Development](#development)
+- [Project links](#project-links)
+- [Credits](#credits)
+
+## What this is
+
+- WebSocket protocol client with no browser automation
+- QR and phone-number pairing with multi-device session persistence
 - `asyncio` API for receiving stanzas/events and sending messages
-- Minimal runtime deps: `websockets`, `protobuf`, `cryptography`
+- Minimal runtime dependencies: `websockets`, `protobuf`, `cryptography`
+- Pythonic message builders and typed public payloads
+- Durable local cache for chats, contacts, and message text
 
-## Status
-
-This is an early-stage protocol client.
+## Capabilities and limitations
 
 What works today:
 
-- MD session login + QR pairing
-- Automatic reconnect after unexpected transport/server closes (1s to 30s capped backoff)
-- 1:1 Signal E2E (`pkmsg`/`msg`) decrypt/encrypt
-- Group Signal E2E (`skmsg`) decrypt/encrypt (Sender Keys)
-- Text send (1:1 multi-device fanout, groups via Sender Keys)
-- Typing/recording indications (`chatstate`)
-- Media send (image, PTT voice note, documents, video, stickers, static location, contacts)
-- Media download/decrypt (image, audio/PTT, documents, video, stickers)
-- Durable SQLite cache for chats, contact metadata, and safe history anchors (default for auth-folder sessions)
-- Best-effort contact/profile metadata (names from history sync + `notify` push names, profile picture URL, status/about)
+- MD session login and QR pairing
+- Automatic reconnect after unexpected transport/server closes
+- 1:1 and group Signal E2E message encryption/decryption
+- Text, media, interactive, poll, location, contact, reaction, edit, delete, and pin sends
+- Media download/decrypt for images, audio, documents, video, and stickers
+- Group, community, newsletter, business-profile, catalog, profile, and app-state helpers
+- Best-effort contact/profile metadata and history sync
 
-## Limitations (Important)
+Important limitations:
 
-- Media thumbnails + waveform: not generated automatically (you can supply `jpeg_thumbnail` / `waveform`)
-- App-state sync supports snapshot + patch processing and updates the local cache (best-effort model application)
-- App-state sync depends on app-state keys from the primary phone; the client requests missing keys, but very old sessions may require re-pairing
-- Chat/contact model: local cache with best-effort contact names/profile metadata
-- API stability: no guarantees yet (pre-1.0)
+- Media thumbnails and waveforms are not generated automatically; pass
+  `jpeg_thumbnail` or `waveform` when needed
+- App-state sync is best-effort and depends on keys from the primary phone
+- Chat history requires an anchored per-chat request; full history export is disabled
+- Rich HTML/Rich Response uses an undocumented WhatsApp format and **may not work
+  on some devices or WhatsApp versions**
+- Protocol behavior can change when WhatsApp updates its services
 
-## Legal / Safety
+## Legal and safety
 
-This project is not affiliated with WhatsApp/Meta. Using unofficial clients may violate WhatsApp Terms of Service.
-You are responsible for compliance and for preventing abuse (spam/automation).
+PyLeys is not affiliated with WhatsApp or Meta. Unofficial clients may violate
+the WhatsApp Terms of Service. You are responsible for compliance and for
+preventing abuse such as spam or unsolicited automation.
 
 ## Installation
 
-```bash
-pip install pyaileys
-```
-
-Optional (pretty QR output in terminal + SVG QR file):
+Install from PyPI:
 
 ```bash
-pip install "pyaileys[qrcode]"
+python -m pip install pyleys
 ```
 
-## Quickstart (Pair + Connect)
+Optional pretty QR output in the terminal and SVG QR files:
+
+```bash
+python -m pip install "pyleys[qrcode]"
+```
+
+## Quickstart
 
 ```python
 import asyncio
 
-from pyaileys import WhatsAppClient
+from pyleys import Browsers, SocketConfig, make_wa_client
 
 
 async def main() -> None:
-    client, auth_state = await WhatsAppClient.from_auth_folder("./auth")
+    client = await make_wa_client(
+        auth_folder="./auth",
+        config=SocketConfig(browser=Browsers.mac_os("Chrome"), country_code="ID"),
+    )
 
     async def on_update(update) -> None:
-        # update is `pyaileys.socket.ConnectionUpdate`
         if update.qr:
             print("QR string:", update.qr)
         if update.connection:
             print("connection:", update.connection)
 
-    async def on_creds_update(_creds) -> None:
-        await auth_state.save_creds()
+    async def on_messages(upsert) -> None:
+        for message in upsert.messages:
+            print(upsert.type, message.key.remote_jid, message.message)
 
     client.on("connection.update", on_update)
-    client.on("creds.update", on_creds_update)
-
+    client.on("messages.upsert", on_messages)
     await client.connect()
-    await auth_state.save_creds()
-
-    # keep the process alive
     await asyncio.Event().wait()
 
 
 asyncio.run(main())
 ```
 
-`from_auth_folder()` creates a durable SQLite cache at `./auth/pyaileys.sqlite3` by default. It preserves chat JIDs, resolved group titles, contact metadata, message IDs/timestamps, and the `fromMe` flag needed for safe on-demand history anchors across restarts. The cache does persist extracted plaintext message text; it deliberately does not persist raw protobuf payloads, downloaded media, or authentication keys. Keep the auth folder private and out of version control.
+For phone-number pairing, call `await client.request_pairing_code(phone_number)`
+after the socket opens, then enter the code in WhatsApp → Linked devices.
 
-To place the local cache elsewhere, pass a path explicitly:
+## Events
+
+`messages.upsert` emits a `MessageUpsert` with a `type` of `"notify"` for live
+messages or `"append"` for offline/history messages. The earlier
+`message.decrypted` event remains available.
 
 ```python
-client, auth_state = await WhatsAppClient.from_auth_folder(
-    "./auth", store_path="./local-state/pyaileys.sqlite3"
+from pyleys import ConnectionUpdate, MessageUpsert
+
+
+async def on_messages(event: MessageUpsert) -> None:
+    for message in event.messages:
+        print(message.key.remote_jid, message.key.id, message.key.from_me)
+
+
+async def on_connection(event: ConnectionUpdate) -> None:
+    print(event.connection, event.qr, event.last_disconnect)
+
+
+client.on("messages.upsert", on_messages)
+client.on("connection.update", on_connection)
+```
+
+`MessageUpsert.messages` contains `WAMessage` objects. Their `key` is a
+`WAMessageKey`; `message_timestamp` is a Unix timestamp; `message` is the
+decoded WAProto protobuf; and `push_name` is the sender display name when
+available. `quoted_message` contains the quoted key, text, and protobuf.
+
+`iter_messages()` is an async-iterator alternative to callbacks:
+
+```python
+incoming = client.iter_messages()  # register before connect()
+await client.connect()
+
+async for batch in incoming:
+    for message in batch.messages:
+        print(message.key.remote_jid, message.message)
+```
+
+## Sending messages
+
+`send_message()` accepts text or one `MessageContent` mapping. Media inputs may
+be `bytes`, bytes-like values, or `pathlib.Path`.
+
+```python
+await client.send_message(jid, "Hello")
+await client.send_message(jid, {"image": Path("photo.jpg"), "caption": "Hi"})
+await client.send_message(jid, {"audio": Path("song.mp3")})
+await client.send_message(jid, {"audio": audio_bytes, "ptt": True})
+await client.send_message(jid, {"location": {"latitude": -6.2, "longitude": 106.8}})
+await client.send_message(
+    jid, {"buttons": {"text": "Choose", "buttons": [{"text": "Yes", "id": "yes"}]}}
 )
+# Experimental internal format: may not work on some devices or WhatsApp versions.
+await client.send_message(jid, {"rich_html": {"html": "<b>Hello</b>"}})
 ```
 
-Unexpected WebSocket/server closes reconnect automatically by default. Retries start after one second and back off to a 30-second maximum; calling `disconnect()` or using `quit` in the CLI stops retrying. Configure `SocketConfig(auto_reconnect=False)` to opt out.
+For interactive replies, listen to `messages.upsert`;
+`extract_message_text(message.message)` returns the selected button/list text
+where available. Rich HTML and Rich Response use an undocumented internal
+WhatsApp format and **may not work on some devices or WhatsApp versions**.
+JavaScript is not guaranteed to run, so examples use static HTML.
 
-## Contacts & Profiles (Best-Effort)
+### Message builders
 
-WhatsApp Web does not provide a simple "address book" API. In practice, name/profile info comes from multiple places:
-
-- History sync conversations (`displayName`/`name`/`username`)
-- Incoming message stanzas (`notify` push name)
-- Explicit queries (e.g. profile picture URL, about/status)
-
-This library exposes a small convenience layer:
+`MessageBuilder` and chainable builders such as `ButtonMessage`,
+`ListMessage`, and `ImageMessage` return plain mappings ready for
+`send_message()`. Media upload, validation, and quoting still happen in the
+send path.
 
 ```python
-dn = client.get_display_name("12345@s.whatsapp.net")
-contact = client.get_contact("12345@s.whatsapp.net")
+from pyleys import MessageBuilder
+from pyleys.messages import ButtonMessage
 
-pic = await client.profile_picture_url("12345@s.whatsapp.net", picture_type="preview")
-statuses = await client.fetch_status("12345@s.whatsapp.net")
+payload = ButtonMessage().text("Choose an answer").button("Yes", "yes").button("No", "no").build()
+await client.send_message(jid, payload)
+
+payload = MessageBuilder.image(Path("photo.jpg"), caption="Photo", quoted=incoming)
+await client.send_message(jid, payload)
 ```
 
-Notes:
+Quoted replies accept a `WAMessage`, `QuotedMessage`, or `WAMessageKey` through
+the common `quoted=` option. Quoting is not applied to newsletter messages.
 
-- `get_display_name()` prefers a "saved name" (history sync) and falls back to push name (`notify`).
-- `fetch_status()` may return `""` if the status is hidden/blocked, and `None` if unavailable.
+## Authentication and cache
+
+`make_wa_client()` supports three auth layouts:
+
+- `auth_folder`: Baileys-compatible multi-file folder
+- `auth_file`: one JSON file
+- `auth_database`: SQLite database
+
+```python
+client = await make_wa_client(auth_file="./session.json")
+client = await make_wa_client(auth_database="./session.sqlite3")
+```
+
+The chat cache remains separate for folder/JSON auth and defaults to
+`pyleys.sqlite3` beside the auth location. SQLite auth can share its database
+with the chat cache; pass `store_path` to place it elsewhere. The cache stores
+chat/contact metadata and extracted plaintext text, not raw protobufs or
+downloaded media.
+
+Auth files contain login secrets. Keep them private and out of version control.
+
+Unexpected WebSocket/server closes reconnect automatically by default. Retries
+start after one second and back off to 30 seconds. Calling `disconnect()` stops
+retrying; set `SocketConfig(auto_reconnect=False)` to opt out.
+
+## Groups, communities, and calls
+
+```python
+community = await client.create_community("Team", "Team announcements")
+groups = await client.fetch_community_groups(community.id)
+if groups.linked_groups:
+    await client.send_message(groups.linked_groups[0].id, "Hello community")
+```
+
+Incoming call offers arrive as `stanza.call` nodes. PyLeys sends the protocol
+ACK and offer receipt automatically; pass the offer node to `reject_call()` to
+reject it:
+
+```python
+async def reject_incoming_call(stanza) -> None:
+    if any(getattr(child, "tag", None) == "offer" for child in (stanza.content or [])):
+        await client.reject_call(stanza)
+
+
+client.on("stanza.call", reject_incoming_call)
+```
+
+Call-link creation is supported; outgoing calls and WebRTC media negotiation are
+not implemented.
+
+## Project layout
+
+The package follows Baileys' layer boundaries instead of keeping every module at
+the package root:
+
+| Path | Responsibility | Baileys analog |
+|---|---|---|
+| `defaults/` | Browser identities and protocol constants | `Defaults` |
+| `socket/` | `WASocket`, `SocketConfig`, group/community helpers | `Socket` |
+| `types/` | Public payload, event, and message builder types | `Types` |
+| `utils/` | Async helpers, byte helpers, event emitter, JSON | `Utils` |
+| `media/` | Media encryption/decryption and metadata probes | `Utils/messages-media` |
+| `usync/` | Device and LID resolution queries | `WAUSync` |
+| `wabinary/` | Binary node codec and JID helpers | `WABinary` |
+| `signal/` | Signal protocol, sessions, and Sender Keys | `Signal` |
+| `auth/` | Credential and key persistence backends | Auth utilities |
+| `appstate/` | App-state snapshot and patch processing | App-state utilities |
+| `messages/` | WAProto decode/encode and message builders | `Utils/messages` |
+| `connection/` | WebSocket transport and login payloads | `Socket/socket` |
+| `proto/` | Generated `WAProto` bindings | `WAProto` |
+| `client.py` | High-level public facade | `makeWASocket` surface |
+| `store.py` | Local chat, contact, and message cache | Local store |
+
+Keep public imports through `pyleys` where possible. Lower layers are grouped so
+the socket, type, utility, and protocol boundaries stay visible.
 
 ## Examples
 
@@ -139,58 +296,50 @@ Simple CLI (decrypt + store + send text/media, includes `appsync`):
 python examples/simple_cli.py --auth ./auth
 ```
 
-### Fetching older chat history safely
+QR-only helper:
 
-Do not request a full phone-history export. WhatsApp companions and Baileys use normal recent-history notifications plus an anchored, per-chat on-demand request.
+```bash
+python examples/login_qr.py
+```
 
-1. Run `appsync` to refresh app-state metadata, then leave the client connected for normal recent or incoming messages to populate the local chat cache. `appsync` itself does not download chat history.
-2. Run `chats` and select the target JID (groups end in `@g.us`).
-3. Run `sync_chat <jid> <count>`.
-
-`sync_chat` requires one locally stored message in that chat to act as the anchor, matching Baileys' history API. The default SQLite cache preserves that anchor after restarts. The CLI intentionally disables `sync`, which previously requested a broad full-history export and could pause message sync on the primary phone.
-
-Automated end-to-end smoke test against your real linked account:
+Automated end-to-end smoke test against a real linked account:
 
 ```bash
 tools/e2e_smoke.sh --jid <your-jid> --auth ./auth
 ```
 
-This script drives `examples/simple_cli.py`, sends test messages/media, downloads media back, and prints a pass/fail checklist.
+### Fetching older chat history safely
 
-QR-only helper (writes `qr.svg` into the auth dir if `qrcode` extra is installed):
-
-```bash
-python examples/login_qr.py
-```
+Do not request a full phone-history export. Run `appsync`, leave the client
+connected so recent messages populate the local cache, then use
+`sync_chat <jid> <count>` from the CLI. The request needs one locally stored
+message in that chat as an anchor, matching Baileys' history API.
 
 ## Development
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 
 ruff check .
 ruff format .
-mypy src/pyaileys
-pytest -q
+python -m mypy src/pyleys
+python -m pytest -q
 ```
 
-Optional (recommended): install git pre-commit hooks to auto-run formatting & lint on commit:
+Optional pre-commit hooks:
 
 ```bash
 pre-commit install
 ```
 
-## Releasing to PyPI (Trusted Publishing)
+## Project links
 
-This repo includes a GitHub Actions workflow (`.github/workflows/release.yml`) that publishes to PyPI when you push a
-tag like `v0.1.0`.
+- GitHub: [Elang-elang/PyLeys](https://github.com/Elang-elang/PyLeys)
+- PyPI: [pyleys](https://pypi.org/project/pyleys/)
 
-- Bump versions in `pyproject.toml` and `src/pyaileys/__init__.py`
-- Tag and push: `git tag vX.Y.Z && git push --tags`
-
-## Regenerating Generated Files
+## Regenerating generated files
 
 `wabinary` token tables are generated from a Baileys checkout:
 
@@ -199,22 +348,24 @@ git clone https://github.com/WhiskeySockets/Baileys.git /path/to/Baileys
 python3 tools/gen_wabinary_constants.py --baileys /path/to/Baileys
 ```
 
-`proto/WAProto.proto` is vendored from Baileys and patched to satisfy `protoc`:
+`proto/WAProto.proto` is vendored from Baileys and patched for `protoc`:
 
 ```bash
 python3 tools/patch_waproto_for_protoc.py
-protoc -Iproto --python_out=src/pyaileys/proto proto/WAProto.proto
+protoc -Iproto --python_out=src/pyleys/proto proto/WAProto.proto
 ```
+
+## Documentation
+
+- [English API reference](docs/en/API_REFERENCE.md)
+- [Referensi API Bahasa Indonesia](docs/id/API_REFERENCE.md)
 
 ## Credits
 
 - Inspired by the Baileys TypeScript library (MIT): https://github.com/WhiskeySockets/Baileys
+- Maintained by Elang Muhammad
 
 ## Contributing
 
-See `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SECURITY.md`.
-Simple chat CLI (includes `appsync` for full app-state sync):
-
-```bash
-python examples/simple_cli.py --auth ./auth
-```
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md),
+and [`SECURITY.md`](SECURITY.md).

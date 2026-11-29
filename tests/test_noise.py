@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from pyaileys.crypto.curve import DefaultCurve25519Provider
-from pyaileys.crypto.noise import NoiseHandler
+from pyleys.crypto.curve import DefaultCurve25519Provider
+from pyleys.crypto.noise import NoiseHandler
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from typing import Any, cast
+
+import pytest
+
+from pyleys.auth.state import AuthenticationState
+from pyleys.auth.utils import init_auth_creds
+from pyleys.connection.handshake import build_login_payload
+from pyleys.crypto.hkdf import derive_pairing_code_key
+from pyleys.socket import SocketConfig, WASocket
+from pyleys.socket.socket import _child
+from pyleys.utils.bytes import Crockford32
+from pyleys.wabinary.types import BinaryNode
+
+
+class MemoryKeyStore:
+    async def get(self, _key_type: str, ids: list[str]) -> dict[str, object]:
+        return {key_id: None for key_id in ids}
+
+    async def set(self, _data: Mapping[str, Mapping[str, Any | None]]) -> None:
+        return None
+
+    async def clear(self) -> None:
+        return None
+
+
+class OpenTransport:
+    is_open = True
+
+
+def test_crockford_pairing_code_matches_baileys_encoding() -> None:
+    assert Crockford32().encode(bytes.fromhex("0001020304")) == "111H51R5"
+
+
+def test_pairing_code_pbkdf2_key_is_32_bytes() -> None:
+    assert len(derive_pairing_code_key("11214155", bytes(32))) == 32
+
+
+def test_login_payload_accepts_pending_phone_pairing_jid() -> None:
+    payload = build_login_payload(
+        user_jid="6285794219177@s.whatsapp.net",
+        version=(2, 3000, 1043857760),
+        browser=("Mac OS", "Chrome"),
+        country_code="US",
+        sync_full_history=True,
+    )
+
+    assert payload.username == 6285794219177
+    assert payload.device == 0
+
+
+@pytest.mark.asyncio
+async def test_request_pairing_code_builds_companion_hello_node() -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    socket = WASocket(config=SocketConfig(), auth=auth)
+    cast(Any, socket)._transport = OpenTransport()
+    sent: list[BinaryNode] = []
+
+    async def capture(node: BinaryNode) -> None:
+        sent.append(node)
+
+    cast(Any, socket).send_node = capture
+    code = await socket.request_pairing_code("+62 857-9421-9177")
+
+    assert len(code) == 8
+    assert auth.creds.pairing_code == code
+    assert auth.creds.me is not None
+    assert auth.creds.me.id == "6285794219177@s.whatsapp.net"
+    assert len(sent) == 1
+    registration = _child(sent[0], "link_code_companion_reg")
+    assert registration is not None
+    assert registration.attrs["stage"] == "companion_hello"
+    assert _child(registration, "link_code_pairing_wrapped_companion_ephemeral_pub") is not None
+
+
+@pytest.mark.asyncio
+async def test_pairing_completion_does_not_block_iq_response_dispatch() -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    auth.creds.pairing_code = "111H51R5"
+    socket = WASocket(config=SocketConfig(), auth=auth)
+    sent: list[BinaryNode] = []
+    finished = asyncio.Event()
+
+    async def capture(node: BinaryNode) -> None:
+        sent.append(node)
+
+    async def complete(_notification: BinaryNode) -> None:
+        await socket.query(BinaryNode(tag="iq", attrs={"id": "finish-iq", "type": "set"}))
+        finished.set()
+
+    cast(Any, socket).send_node = capture
+    cast(Any, socket)._complete_link_code_notification = complete
+    notification = BinaryNode(tag="notification", attrs={"type": "link_code_companion_reg"})
+
+    await socket._on_link_code_notification(notification)
+    await asyncio.sleep(0)
+    assert len(sent) == 1
+
+    await socket._dispatch_node(BinaryNode(tag="iq", attrs={"id": "finish-iq", "type": "result"}))
+    await asyncio.wait_for(finished.wait(), timeout=1)

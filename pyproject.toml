@@ -3,14 +3,14 @@ requires = ["hatchling>=1.21.1"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pyaileys"
-version = "0.1.5"
-description = "Async WhatsApp Web (Multi-Device) protocol client in pure Python, inspired by Baileys."
+name = "pyleys"
+version = "0.1.0a1"
+description = "Async Python client for the WhatsApp Web protocol, inspired by Baileys."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-authors = [{ name = "Pyaileys contributors" }]
-keywords = ["whatsapp", "websocket", "asyncio", "protocol", "baileys"]
+authors = [{ name = "Elang Muhammad" }]
+keywords = ["whatsapp", "websocket", "asyncio", "protocol", "baileys", "pyleys"]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "Intended Audience :: Developers",
@@ -28,6 +28,12 @@ dependencies = [
   "protobuf>=4.25.0",
   "websockets>=12.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Elang-elang/PyLeys"
+Repository = "https://github.com/Elang-elang/PyLeys"
+Issues = "https://github.com/Elang-elang/PyLeys/issues"
+Changelog = "https://github.com/Elang-elang/PyLeys/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [
@@ -51,8 +57,8 @@ line-length = 100
 target-version = "py311"
 extend-exclude = [
   # Generated files (vendored from Baileys / protoc output).
-  "src/pyaileys/proto/WAProto_pb2.py",
-  "src/pyaileys/wabinary/constants.py",
+  "src/pyleys/proto/WAProto_pb2.py",
+  "src/pyleys/wabinary/constants.py",
 ]
 
 [tool.ruff.lint]
@@ -70,11 +76,11 @@ show_error_codes = true
 pretty = true
 mypy_path = ["src"]
 # Protobuf codegen uses dynamic module-level globals that mypy can't model well.
-exclude = "src/pyaileys/proto/WAProto_pb2\\.py$|src/pyaileys/wabinary/constants\\.py$"
+exclude = "src/pyleys/proto/WAProto_pb2\\.py$|src/pyleys/wabinary/constants\\.py$"
 
 [[tool.mypy.overrides]]
-module = ["pyaileys.proto.WAProto_pb2"]
+module = ["pyleys.proto.WAProto_pb2"]
 follow_imports = "skip"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pyaileys"]
+packages = ["src/pyleys"]
