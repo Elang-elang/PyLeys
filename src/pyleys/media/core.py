@@ -13,9 +13,9 @@ import socket
 import tempfile
 import urllib.parse
 import zlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import IO, cast
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -244,14 +244,23 @@ def _validate_download_url(url: str) -> tuple[urllib.parse.SplitResult, tuple[ob
         raise ValueError(f"media hostname could not be resolved: {hostname}") from exc
     if not resolved or any(not ipaddress.ip_address(item[4][0]).is_global for item in resolved):
         raise ValueError("media URL cannot target a private or reserved address")
-    return parsed, resolved[0][4], port
+    return parsed, cast(tuple[object, ...], resolved[0][4]), port
 
 
 class _PinnedAddressMixin:
     _resolved_address: tuple[object, ...]
 
-    def _connect_pinned(self, _address, timeout, source_address):  # type: ignore[no-untyped-def]
-        return socket.create_connection(self._resolved_address, timeout, source_address)
+    def _connect_pinned(
+        self,
+        _address: tuple[object, ...],
+        timeout: float | None,
+        source_address: tuple[str, int] | None,
+    ) -> socket.socket:
+        return socket.create_connection(
+            cast(tuple[str | None, bytes | str | int | None], self._resolved_address),
+            timeout,
+            source_address,
+        )
 
 
 class _PinnedHTTPConnection(_PinnedAddressMixin, http.client.HTTPConnection):
@@ -301,7 +310,7 @@ def _open_download_response(
 
 def _download_to_file(
     url: str,
-    output: BinaryIO,
+    output: IO[bytes],
     *,
     origin: str = DEFAULT_ORIGIN,
     max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
@@ -364,12 +373,12 @@ async def download_bytes(
 
 
 def _decrypt_spooled_media(
-    source: BinaryIO,
+    source: IO[bytes],
     *,
     media_key: bytes,
     media_type: str,
     validate_mac: bool,
-):
+) -> Iterator[bytes]:
     keys = get_media_keys(media_key, media_type)
     source.seek(0, 2)
     total_size = source.tell()
@@ -412,7 +421,7 @@ def _decrypt_spooled_media(
         yield tail
 
 
-def _next_media_chunk(iterator) -> bytes | None:
+def _next_media_chunk(iterator: Iterator[bytes]) -> bytes | None:
     try:
         return next(iterator)
     except StopIteration:

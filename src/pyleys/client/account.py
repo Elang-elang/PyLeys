@@ -15,11 +15,12 @@ from ..socket import CommunityMetadata, extract_community_metadata
 from ..wabinary import S_WHATSAPP_NET
 from ..wabinary.jid import jid_decode, jid_normalized_user
 from ..wabinary.types import BinaryNode
+from ._context import _ClientContext
 from ._shared import _node_child, _node_children, _proto_message_key
 from .models import ChatState
 
 
-class _AccountMixin:
+class _AccountMixin(_ClientContext):
     """Account methods for the public client facade."""
 
     async def community_invite_info(self, code: str) -> CommunityMetadata:

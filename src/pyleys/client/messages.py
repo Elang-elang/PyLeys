@@ -58,6 +58,7 @@ from ..utils.asyncio import ensure_task
 from ..wabinary import S_WHATSAPP_NET
 from ..wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from ..wabinary.types import BinaryNode
+from ._context import _ClientContext
 from ._shared import (
     _content_context_info,
     _list_biz_node,
@@ -79,7 +80,7 @@ else:
     WAWebMessageInfo = WAProtoMessage
 
 
-class _MessageMixin:
+class _MessageMixin(_ClientContext):
     """Messages methods for the public client facade."""
 
     async def _load_media_input(self, value: Any) -> bytes:
@@ -102,7 +103,7 @@ class _MessageMixin:
         """Relay an already-built WAProto message, parallel to Baileys ``relayMessage``."""
         if not isinstance(message, WAProtoMessage):
             raise TypeError("message must be a WAProto Message")
-        relay_options = {**(options or {}), **kw_options}
+        relay_options = cast(RelayOptions, {**(options or {}), **kw_options})
         allowed = {
             "quoted",
             "fanout",
@@ -203,13 +204,16 @@ class _MessageMixin:
         if kw_send_options:
             options.update(kw_send_options)
 
-        common = {
-            "quoted": options.pop("quoted", None),
-            "fanout": options.pop("fanout", True),
-            "include_phash": options.pop("include_phash", False),
-            "wait_ack": options.pop("wait_ack", False),
-            "timeout_s": options.pop("timeout_s", 15.0),
-        }
+        common = cast(
+            RelayOptions,
+            {
+                "quoted": options.pop("quoted", None),
+                "fanout": options.pop("fanout", True),
+                "include_phash": options.pop("include_phash", False),
+                "wait_ack": options.pop("wait_ack", False),
+                "timeout_s": options.pop("timeout_s", 15.0),
+            },
+        )
         status_jid_list = options.pop("status_jid_list", None)
         if jid == STATUS_JID:
             if (
@@ -228,6 +232,7 @@ class _MessageMixin:
             common["status_jid_list"] = list(dict.fromkeys(status_jid_list))
         elif status_jid_list is not None:
             raise ValueError("status_jid_list is only valid for status@broadcast")
+        # The selected-kind allowlist validates these dynamic fields before dispatch.
         allowed: dict[str, set[str]] = {
             "text": {"mentions", "mention_all"},
             "reaction": set(),
@@ -388,7 +393,7 @@ class _MessageMixin:
             _populate_proto_message(message.eventMessage, value)
             message.messageContextInfo.messageSecret = secrets.token_bytes(32)
             return await self._send_proto_message(
-                jid, message, stanza_type="text", enc_extra_attrs=None, **common
+                jid, message, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
 
         if kind == "event_invite":
@@ -418,7 +423,7 @@ class _MessageMixin:
             _populate_proto_message(message.eventInviteMessage, value)
             message.messageContextInfo.messageSecret = secrets.token_bytes(32)
             return await self._send_proto_message(
-                jid, message, stanza_type="text", enc_extra_attrs=None, **common
+                jid, message, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
 
         if kind == "product":
@@ -502,35 +507,37 @@ class _MessageMixin:
                 field_value = value.get(field_name, "")
                 setattr(product_message, field_name, field_value)
             return await self._send_proto_message(
-                jid, message, stanza_type="text", enc_extra_attrs=None, **common
+                jid, message, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
 
         if kind == "raw_message":
             if not isinstance(value, WAProtoMessage):
                 raise TypeError("raw_message content must be a WAProto Message")
             return await self._send_proto_message(
-                jid, value, stanza_type="text", enc_extra_attrs=None, **common
+                jid, value, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
         if kind == "text":
             if not isinstance(value, str):
                 raise TypeError("text content must be a string")
-            return await self._send_text_payload(jid, value, mentions=mentions, **common)
+            return await self._send_text_payload(jid, value, mentions=mentions, **cast(Any, common))
         if kind in {"reaction", "edit", "delete"}:
             from ..proto import WAProto_pb2 as proto
 
-            if kind in {"reaction", "edit"}:
-                if not isinstance(value, Mapping) or not isinstance(value.get("key"), WAMessageKey):
-                    raise TypeError(f"{kind} content requires a WAMessageKey")
-                target = value["key"]
-            else:
+            if kind == "delete":
                 if not isinstance(value, WAMessageKey):
                     raise TypeError("delete content must be a WAMessageKey")
                 target = value
+                text = ""
+            else:
+                if not isinstance(value, Mapping) or not isinstance(value.get("key"), WAMessageKey):
+                    raise TypeError(f"{kind} content requires a WAMessageKey")
+                target = value["key"]
+                text = str(value.get("text", ""))
 
             message = proto.Message()
             if kind == "reaction":
                 message.reactionMessage.key.CopyFrom(_proto_message_key(proto, target))
-                message.reactionMessage.text = str(value.get("text", ""))
+                message.reactionMessage.text = text
                 message.reactionMessage.senderTimestampMs = int(time.time() * 1000)
             else:
                 message.protocolMessage.key.CopyFrom(_proto_message_key(proto, target))
@@ -540,9 +547,9 @@ class _MessageMixin:
                     else proto.Message.ProtocolMessage.Type.REVOKE
                 )
                 if kind == "edit":
-                    message.protocolMessage.editedMessage.conversation = str(value.get("text", ""))
+                    message.protocolMessage.editedMessage.conversation = text
             return await self._send_proto_message(
-                jid, message, stanza_type="text", enc_extra_attrs=None, **common
+                jid, message, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
         if kind == "pin":
             if not isinstance(value, WAMessageKey):
@@ -561,7 +568,7 @@ class _MessageMixin:
             message.pinInChatMessage.senderTimestampMs = int(time.time() * 1000)
             message.messageContextInfo.messageAddOnDurationInSecs = pin_time if pin_type == 1 else 0
             return await self._send_proto_message(
-                jid, message, stanza_type="text", enc_extra_attrs=None, **common
+                jid, message, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
         if kind == "poll":
             if not isinstance(value, Mapping):
@@ -595,7 +602,7 @@ class _MessageMixin:
             for choice in choices:
                 poll.options.add().optionName = choice
             return await self._send_proto_message(
-                jid, message, stanza_type="text", enc_extra_attrs=None, **common
+                jid, message, stanza_type="text", enc_extra_attrs=None, **cast(Any, common)
             )
         if kind in {
             "buttons",
@@ -844,20 +851,32 @@ class _MessageMixin:
                 stanza_type=stanza_type,
                 enc_extra_attrs=None,
                 additional_nodes=additional_nodes,
-                **common,
+                **cast(Any, common),
             )
         if kind == "location":
             if not isinstance(value, Mapping):
                 raise TypeError("location content must be a mapping")
-            options = {**value, **options}
-            return await self._send_location_payload(jid, **options, **common)
+            options = {**value, **cast(Any, options)}
+            return await self._send_location_payload(jid, **cast(Any, options), **cast(Any, common))
         if kind == "contact":
             if not isinstance(value, Mapping):
                 raise TypeError("contact content must be a mapping")
-            options = {**value, **options}
-            return await self._send_contact_payload(jid, **options, **common)
+            options = {**value, **cast(Any, options)}
+            return await self._send_contact_payload(jid, **cast(Any, options), **cast(Any, common))
         if kind == "contacts":
-            return await self._send_contacts_payload(jid, value, **options, **common)
+            if not isinstance(value, list) or not all(
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and all(isinstance(part, str) for part in item)
+                for item in value
+            ):
+                raise TypeError("contacts content must be a list of (display_name, vcard) pairs")
+            return await self._send_contacts_payload(
+                jid,
+                cast(list[tuple[str, str]], value),
+                **cast(Any, options),
+                **cast(Any, common),
+            )
 
         if kind in {
             "image",
@@ -889,18 +908,30 @@ class _MessageMixin:
                 options.setdefault("filename", Path(path_hint).name)
         data = await self._load_media_input(value)
         if kind == "image":
-            return await self._send_image_payload(jid, data, **options, **common)
+            return await self._send_image_payload(
+                jid, data, **cast(Any, options), **cast(Any, common)
+            )
         if kind == "audio":
             options.pop("ptt", None)
             if ptt:
-                return await self._send_voice_note_payload(jid, data, **options, **common)
-            return await self._send_audio_payload(jid, data, **options, **common)
+                return await self._send_voice_note_payload(
+                    jid, data, **cast(Any, options), **cast(Any, common)
+                )
+            return await self._send_audio_payload(
+                jid, data, **cast(Any, options), **cast(Any, common)
+            )
         if kind == "voice_note":
-            return await self._send_voice_note_payload(jid, data, **options, **common)
+            return await self._send_voice_note_payload(
+                jid, data, **cast(Any, options), **cast(Any, common)
+            )
         if kind == "video":
-            return await self._send_video_payload(jid, data, **options, **common)
+            return await self._send_video_payload(
+                jid, data, **cast(Any, options), **cast(Any, common)
+            )
         if kind == "document":
-            return await self._send_document_payload(jid, data, **options, **common)
+            return await self._send_document_payload(
+                jid, data, **cast(Any, options), **cast(Any, common)
+            )
         if kind == "sticker":
             for field in ("is_animated", "is_lottie", "ai_creator"):
                 if field in options and not isinstance(options[field], bool):
@@ -934,15 +965,16 @@ class _MessageMixin:
                 options["waveform"] = bytes(waveform) if waveform is not None else None
             elif seconds is not None or waveform is not None:
                 raise ValueError("sticker seconds and waveform require an audio field")
-            metadata = {
+            sticker_metadata: dict[str, object] = {
                 key: options.pop(key)
                 for key in ("creator", "name_pack", "emojis", "pack_id")
                 if key in options
             }
-            if metadata:
-                value = add_sticker_metadata(bytes(value), metadata)
-                data = value
-            return await self._send_sticker_payload(jid, data, **options, **common)
+            if sticker_metadata:
+                data = add_sticker_metadata(data, sticker_metadata)
+            return await self._send_sticker_payload(
+                jid, data, **cast(Any, options), **cast(Any, common)
+            )
         raise AssertionError("unreachable message type")
 
     async def fetch_status(

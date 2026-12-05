@@ -19,11 +19,12 @@ from ..store import ChatInfo, MessageInfo
 from ..wabinary import S_WHATSAPP_NET
 from ..wabinary.jid import jid_normalized_user
 from ..wabinary.types import BinaryNode
+from ._context import _ClientContext
 from ._shared import _node_child, _node_children
 from .models import NewsletterMetadata, newsletter_metadata_from_payload
 
 
-class _BusinessMixin:
+class _BusinessMixin(_ClientContext):
     """Business methods for the public client facade."""
 
     async def newsletter_metadata(

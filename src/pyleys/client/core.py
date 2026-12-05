@@ -18,13 +18,14 @@ from ..utils.asyncio import ensure_task
 from ..utils.events import Listener
 from ..wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from ..wabinary.types import BinaryNode
+from ._context import _ClientContext
 from .models import ClientConfig
 
 P = ParamSpec("P")
 R = TypeVar("R")
 
 
-class _ClientCore:
+class _ClientCore(_ClientContext):
     """Core methods for the public client facade."""
 
     def __init__(

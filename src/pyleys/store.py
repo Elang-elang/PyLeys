@@ -249,7 +249,7 @@ class SQLiteStore(InMemoryStore):
                 )
             )
 
-    async def upsert_chat(self, chat: ChatInfo) -> None:
+    async def upsert_chat(self, chat: ChatInfo) -> None:  # type: ignore[override]  # client awaits sync or async store writes
         async with self._db_lock:
             existing = self._chats.get(chat.jid)
             stored = ChatInfo(
@@ -274,7 +274,7 @@ class SQLiteStore(InMemoryStore):
                 (chat.jid, chat.name, chat.pn_jid, chat.lid_jid),
             )
 
-    async def upsert_contact(self, contact: ContactInfo) -> None:
+    async def upsert_contact(self, contact: ContactInfo) -> None:  # type: ignore[override]  # client awaits sync or async store writes
         async with self._db_lock:
             existing = self._contacts.get(contact.jid)
             stored = ContactInfo(
@@ -321,7 +321,7 @@ class SQLiteStore(InMemoryStore):
                 ),
             )
 
-    async def add_message(self, msg: MessageInfo) -> None:
+    async def add_message(self, msg: MessageInfo) -> None:  # type: ignore[override]  # client awaits sync or async store writes
         async with self._db_lock:
             await asyncio.to_thread(self._add_message, msg)
             super().add_message(msg)

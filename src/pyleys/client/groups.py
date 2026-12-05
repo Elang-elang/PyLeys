@@ -11,10 +11,11 @@ from ..socket import (
 )
 from ..store import ChatInfo
 from ..wabinary.types import BinaryNode
+from ._context import _ClientContext
 from ._shared import _node_child, _node_children
 
 
-class _GroupMixin:
+class _GroupMixin(_ClientContext):
     """Groups methods for the public client facade."""
 
     async def resolve_group_name(self, jid: str) -> str | None:

@@ -250,10 +250,10 @@ def add_sticker_metadata(data: bytes, metadata: dict[str, object]) -> bytes:
 
     vp8x_index = next((i for i, (kind, _) in enumerate(chunks) if kind == b"VP8X"), None)
     if vp8x_index is None:
-        size = probe_webp_size(raw)
-        if size is None:
+        dimensions = probe_webp_size(raw)
+        if dimensions is None:
             raise ValueError("sticker metadata requires a WebP image with readable dimensions")
-        width, height = size
+        width, height = dimensions
         flags = 0x08
         kinds = {kind for kind, _ in chunks}
         if b"ANIM" in kinds or b"ANMF" in kinds:

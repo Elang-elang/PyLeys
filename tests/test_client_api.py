@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -447,8 +448,7 @@ async def test_send_message_requires_a_message_mapping() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sticker_mapping_applies_pack_metadata_and_proto_fields() -> None:
-
+async def test_sticker_mapping_applies_pack_metadata_and_proto_fields(tmp_path: Path) -> None:
     client = object.__new__(WhatsAppClient)
     captured = {}
 
@@ -461,11 +461,13 @@ async def test_sticker_mapping_applies_pack_metadata_and_proto_fields() -> None:
     vp8l = b"VP8L" + (5).to_bytes(4, "little") + b"\x2f\0\0\0\0\0"
     body = b"WEBP" + vp8l
     webp = b"RIFF" + len(body).to_bytes(4, "little") + body
+    sticker_path = tmp_path / "sticker.webp"
+    sticker_path.write_bytes(webp)
     assert (
         await client.send_message(
             "123@s.whatsapp.net",
             {
-                "sticker": webp,
+                "sticker": sticker_path,
                 "audio": b"audio",
                 "creator": "PyLeys",
                 "name_pack": "Test pack",
@@ -482,6 +484,31 @@ async def test_sticker_mapping_applies_pack_metadata_and_proto_fields() -> None:
     assert captured["ai_creator"] is True
     assert captured["is_lottie"] is True
     assert captured["accessibility_label"] == "test sticker"
+
+
+@pytest.mark.asyncio
+async def test_send_contacts_validates_pairs_before_dispatch() -> None:
+    client = object.__new__(WhatsAppClient)
+    sent = {}
+
+    async def send(_jid, contacts, **options):
+        sent["contacts"] = contacts
+        sent.update(options)
+        return "sent"
+
+    client._send_contacts_payload = send
+    assert (
+        await client.send_message(
+            "123@s.whatsapp.net",
+            {"contacts": [("Alice", "BEGIN:VCARD")], "display_name": "Team"},
+        )
+        == "sent"
+    )
+    assert sent["contacts"] == [("Alice", "BEGIN:VCARD")]
+    assert sent["display_name"] == "Team"
+
+    with pytest.raises(TypeError, match="display_name, vcard"):
+        await client.send_message("123@s.whatsapp.net", {"contacts": ["invalid"]})
 
 
 @pytest.mark.asyncio

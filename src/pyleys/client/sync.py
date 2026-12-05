@@ -17,9 +17,10 @@ from ..store import ChatInfo, MessageInfo
 from ..wabinary import S_WHATSAPP_NET
 from ..wabinary.jid import jid_decode, jid_normalized_user
 from ..wabinary.types import BinaryNode
+from ._context import _ClientContext
 
 
-class _SyncMixin:
+class _SyncMixin(_ClientContext):
     """Sync methods for the public client facade."""
 
     async def request_full_history_sync(self) -> str:
