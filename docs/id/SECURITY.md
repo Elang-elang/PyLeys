@@ -38,6 +38,8 @@ Anggap hal berikut sebagai rahasia:
 Jangan commit file tersebut atau melampirkannya pada laporan. Jauhkan folder auth
 dari version control dan batasi permission filesystem di mesin bersama.
 
+File auth dan database SQLite memakai permission yang ketat, tetapi PyLeys tidak mengenkripsi isinya. Anggap akses filesystem, backup, dan salinan sesi sebagai risiko kebocoran kredensial.
+
 ## Penyalahgunaan dan Keamanan
 
 Ini adalah implementasi client WhatsApp Web tidak resmi. Fitur yang dapat memfasilitasi

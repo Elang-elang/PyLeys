@@ -121,6 +121,7 @@ class WASocket:
             WebSocketConfig(
                 url=config.ws_url or DEFAULT_WS_URL,
                 connect_timeout_s=config.connect_timeout_s,
+                max_size=config.max_size,
                 extra_headers=config.headers,
             )
         )
@@ -132,7 +133,7 @@ class WASocket:
         self._keepalive_task: asyncio.Task[object] | None = None
         self._qr_task: asyncio.Task[object] | None = None
 
-        self._frame_queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._frame_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=64)
         self._closed = False
         self._default_handlers_installed = False
         self._connect_lock = asyncio.Lock()
@@ -173,7 +174,7 @@ class WASocket:
             self._recv_task = None
 
             # New connection => new frame queue & handler state.
-            self._frame_queue = asyncio.Queue()
+            self._frame_queue = asyncio.Queue(maxsize=64)
             self._last_date_recv = None
 
             try:
@@ -198,8 +199,10 @@ class WASocket:
 
             await self._validate_connection()
 
-    async def request_pairing_code(self, phone_number: str) -> str:
-        """Request an 8-character linked-device code for a phone number."""
+    async def request_pairing_code(self, phone_number: str) -> str | None:
+        """Request a code only when credentials are not yet linked."""
+        if self.auth.creds.registered or self.auth.creds.me is not None:
+            return None
         phone = "".join(char for char in phone_number if char.isdigit())
         if not 7 <= len(phone) <= 15:
             raise ValueError("phone_number must contain 7 to 15 digits, including country code")
@@ -272,6 +275,7 @@ class WASocket:
             if not reconnect:
                 await cancel_suppress(self._reconnect_task)
                 self._reconnect_task = None
+                await self.events.close()
             return
         self._closed = True
 
@@ -293,6 +297,7 @@ class WASocket:
         else:
             await cancel_suppress(self._reconnect_task)
             self._reconnect_task = None
+            await self.events.close()
 
     def _schedule_auto_reconnect(self) -> None:
         if not self.config.auto_reconnect:

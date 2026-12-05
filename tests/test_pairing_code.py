@@ -8,8 +8,9 @@ import pytest
 
 from pyleys.auth.state import AuthenticationState
 from pyleys.auth.utils import init_auth_creds
-from pyleys.connection.handshake import build_login_payload
+from pyleys.connection.handshake import build_login_payload, build_registration_payload
 from pyleys.crypto.hkdf import derive_pairing_code_key
+from pyleys.proto import WAProto_pb2 as proto
 from pyleys.socket import SocketConfig, WASocket
 from pyleys.socket.socket import _child
 from pyleys.utils.bytes import Crockford32
@@ -52,6 +53,26 @@ def test_login_payload_accepts_pending_phone_pairing_jid() -> None:
     assert payload.device == 0
 
 
+def test_registration_payload_uses_centralized_client_metadata() -> None:
+    payload = build_registration_payload(
+        registration_id=1,
+        signed_identity_public=b"identity",
+        signed_pre_key_id=1,
+        signed_pre_key_public=b"pre-key",
+        signed_pre_key_signature=b"signature",
+        version=(2, 3000, 1043857760),
+        browser=("Mac OS", "Chrome"),
+        country_code="US",
+        sync_full_history=True,
+    )
+
+    assert payload.userAgent.device == "Desktop"
+    assert payload.userAgent.osVersion == "0.1"
+    props = proto.DeviceProps()
+    props.ParseFromString(payload.devicePairingData.deviceProps)
+    assert (props.version.primary, props.version.secondary, props.version.tertiary) == (10, 15, 7)
+
+
 @pytest.mark.asyncio
 async def test_request_pairing_code_builds_companion_hello_node() -> None:
     auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
@@ -74,6 +95,24 @@ async def test_request_pairing_code_builds_companion_hello_node() -> None:
     assert registration is not None
     assert registration.attrs["stage"] == "companion_hello"
     assert _child(registration, "link_code_pairing_wrapped_companion_ephemeral_pub") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("registered", "me"),
+    [(True, None), (False, object())],
+)
+async def test_request_pairing_code_returns_none_when_auth_is_not_new(
+    registered: bool, me: object | None
+) -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    auth.creds.registered = registered
+    auth.creds.me = cast(Any, me)
+    socket = WASocket(config=SocketConfig(), auth=auth)
+    cast(Any, socket)._transport = OpenTransport()
+
+    assert await socket.request_pairing_code("not-a-phone") is None
+    assert auth.creds.pairing_code is None
 
 
 @pytest.mark.asyncio

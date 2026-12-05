@@ -12,6 +12,7 @@ from ..auth.state import AuthenticationState, SignalKeyStore
 from ..crypto.aes import aes_decrypt_cbc_pkcs7, aes_encrypt_cbc_pkcs7
 from ..crypto.curve import Curve25519Provider, DefaultCurve25519Provider
 from ..crypto.hkdf import hmac_sha256
+from ..exceptions import SignalError, SignalMacError
 from .address import SignalAddress, jid_to_signal_address
 from .kdf import kdf_chain, kdf_message_keys, kdf_root, kdf_text
 from .util import (
@@ -28,14 +29,6 @@ def _get_proto() -> Any:
     from ..proto import WAProto_pb2 as proto
 
     return proto
-
-
-class SignalError(Exception):
-    """Signal protocol failure (E2E)."""
-
-
-class SignalMacError(SignalError):
-    """Signal message MAC verification failure."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -38,6 +38,8 @@ Treat the following as secrets:
 Never commit these files or attach them to reports. Keep auth directories out of
 version control and restrict filesystem permissions on shared machines.
 
+Auth files and SQLite databases use restrictive permissions, but PyLeys does not encrypt their contents. Treat filesystem access, backups, and copied sessions as credential exposure risks.
+
 ## Abuse and Safety
 
 This is an unofficial WhatsApp Web client implementation. Features that could

@@ -4,7 +4,13 @@ import base64
 
 import pytest
 
-from pyleys.media import build_upload_url, decrypt_media_bytes, encrypt_media_bytes
+from pyleys.media import (
+    build_upload_url,
+    decrypt_media_bytes,
+    download_and_decrypt_media_stream,
+    encrypt_media_bytes,
+)
+from pyleys.media import core as media_core
 from pyleys.messages.wa_message import extract_message_text
 from pyleys.proto import WAProto_pb2 as proto
 
@@ -34,6 +40,143 @@ def test_encrypt_decrypt_media_roundtrip_with_mac_validation() -> None:
         enc_doc.enc_bytes, media_key=enc_doc.media_key, media_type="document", validate_mac=True
     )
     assert out_doc == b"%PDF-1.7\n..."
+
+
+def test_media_decryption_rejects_missing_mac_by_default() -> None:
+    encrypted = encrypt_media_bytes(b"payload", media_type="image")
+
+    with pytest.raises(ValueError, match="MAC is missing"):
+        decrypt_media_bytes(
+            encrypted.enc_bytes[:-10], media_key=encrypted.media_key, media_type="image"
+        )
+
+
+def test_download_rejects_body_larger_than_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Response:
+        status = 200
+
+        def getheader(self, _name: str) -> str:
+            return "5"
+
+        def read(self, _size: int) -> bytes:
+            return b"12345"
+
+        def close(self) -> None:
+            pass
+
+    class Connection:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        media_core, "_open_download_response", lambda *_args, **_kwargs: (Connection(), Response())
+    )
+
+    with pytest.raises(ValueError, match="exceeds max_bytes"):
+        media_core._download_bytes("https://media.example/file", max_bytes=4)
+
+
+def test_download_enforces_limit_when_content_length_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Response:
+        status = 200
+
+        def __init__(self) -> None:
+            self.chunks = iter((b"123", b"456"))
+
+        def getheader(self, _name: str) -> None:
+            return None
+
+        def read(self, _size: int) -> bytes:
+            return next(self.chunks, b"")
+
+        def close(self) -> None:
+            pass
+
+    class Connection:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        media_core, "_open_download_response", lambda *_args, **_kwargs: (Connection(), Response())
+    )
+
+    with pytest.raises(ValueError, match="exceeds max_bytes"):
+        media_core._download_bytes("https://media.example/file", max_bytes=4)
+
+
+def test_download_url_rejects_private_ip() -> None:
+    with pytest.raises(ValueError, match="private or reserved"):
+        media_core._validate_download_url("http://127.0.0.1/file")
+
+
+def test_download_connection_uses_the_validated_dns_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved = ("8.8.8.8", 443)
+    monkeypatch.setattr(
+        media_core.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(2, 1, 6, "", resolved)],
+    )
+    _, address, port = media_core._validate_download_url("https://changing.example/file")
+    connected_to = []
+    monkeypatch.setattr(
+        media_core.socket,
+        "create_connection",
+        lambda endpoint, *_args: connected_to.append(endpoint) or object(),
+    )
+    connection = media_core._PinnedHTTPSConnection("changing.example", port, address, 1.0)
+
+    connection._create_connection(("changing.example", port), 1.0, None)
+
+    assert connected_to == [resolved]
+
+
+@pytest.mark.asyncio
+async def test_media_stream_yields_verified_decrypted_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plaintext = b"streamed media" * 10_000
+    encrypted = encrypt_media_bytes(plaintext, media_type="video")
+
+    def fake_download(_url, output, **_kwargs) -> int:
+        output.write(encrypted.enc_bytes)
+        return len(encrypted.enc_bytes)
+
+    monkeypatch.setattr(media_core, "_download_to_file", fake_download)
+    chunks = [
+        chunk
+        async for chunk in download_and_decrypt_media_stream(
+            url="https://media.example/file",
+            media_key=encrypted.media_key,
+            media_type="video",
+        )
+    ]
+    assert len(chunks) > 1
+    assert b"".join(chunks) == plaintext
+
+
+@pytest.mark.asyncio
+async def test_media_stream_does_not_yield_before_mac_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encrypted = encrypt_media_bytes(b"secret", media_type="image")
+    tampered = encrypted.enc_bytes[:-1] + bytes([encrypted.enc_bytes[-1] ^ 1])
+
+    def fake_download(_url, output, **_kwargs) -> int:
+        output.write(tampered)
+        return len(tampered)
+
+    monkeypatch.setattr(media_core, "_download_to_file", fake_download)
+    stream = download_and_decrypt_media_stream(
+        url="https://media.example/file",
+        media_key=encrypted.media_key,
+        media_type="image",
+    )
+    with pytest.raises(ValueError, match="MAC mismatch"):
+        await anext(stream)
 
 
 def test_build_upload_url_matches_baileys_token_encoding() -> None:

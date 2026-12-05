@@ -168,7 +168,7 @@ async for batch in incoming:
 berupa `bytes`, bytes-like, atau `pathlib.Path`.
 
 ```python
-await client.send_message(jid, "Halo")
+await client.send_message(jid, {"text": "Halo"})
 await client.send_message(jid, {"image": Path("photo.jpg"), "caption": "Hai"})
 await client.send_message(jid, {"audio": Path("song.mp3")})
 await client.send_message(jid, {"audio": audio_bytes, "ptt": True})
@@ -237,7 +237,7 @@ setelah satu detik dan backoff hingga 30 detik. `disconnect()` menghentikan retr
 community = await client.create_community("Tim", "Pengumuman tim")
 groups = await client.fetch_community_groups(community.id)
 if groups.linked_groups:
-    await client.send_message(groups.linked_groups[0].id, "Halo komunitas")
+    await client.send_message(groups.linked_groups[0].id, {"text": "Halo komunitas"})
 ```
 
 Offer panggilan masuk datang sebagai node `stanza.call`. PyLeys mengirim ACK dan

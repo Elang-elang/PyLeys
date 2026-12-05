@@ -81,14 +81,12 @@ def test_text_and_media_builders() -> None:
         "height": 20,
     }
     assert StickerAudioMessage(b"sticker", b"audio", 2, bytes(64)).size(10, 20).build() == {
-        "sticker_audio": {
-            "sticker": b"sticker",
-            "audio": b"audio",
-            "seconds": 2,
-            "waveform": bytes(64),
-            "width": 10,
-            "height": 20,
-        }
+        "sticker": b"sticker",
+        "audio": b"audio",
+        "seconds": 2,
+        "waveform": bytes(64),
+        "width": 10,
+        "height": 20,
     }
 
 
@@ -293,8 +291,10 @@ def test_message_builder_helpers_return_send_message_payloads() -> None:
         width=10,
         height=20,
     )
-    assert sticker_audio["sticker_audio"]["is_animated"] is True
-    assert sticker_audio["sticker_audio"]["width"] == 10
+    assert sticker_audio["sticker"] == b"sticker"
+    assert sticker_audio["audio"] == b"audio"
+    assert sticker_audio["is_animated"] is True
+    assert sticker_audio["width"] == 10
 
 
 def test_every_message_builder_helper_returns_its_content_kind() -> None:

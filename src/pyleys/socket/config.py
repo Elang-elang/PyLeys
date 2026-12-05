@@ -19,6 +19,7 @@ class SocketConfig:
     country_code: str = "US"
 
     connect_timeout_s: float = 20.0
+    max_size: int | None = 64 * 1024 * 1024
     keep_alive_interval_s: float = 30.0
     auto_reconnect: bool = True
     reconnect_delay_s: float = 1.0
@@ -28,3 +29,7 @@ class SocketConfig:
     verify_certificates: bool = True
 
     headers: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.max_size is not None and self.max_size <= 0:
+            raise ValueError("max_size must be positive or None")

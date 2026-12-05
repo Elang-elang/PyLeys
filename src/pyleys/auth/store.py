@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
@@ -29,11 +30,20 @@ def _lock_for(path: Path) -> asyncio.Lock:
 
 
 async def _read_text(path: Path) -> str:
+    await asyncio.to_thread(os.chmod, path, 0o600)
     return await asyncio.to_thread(path.read_text, "utf-8")
 
 
 async def _write_text(path: Path, data: str) -> None:
-    await asyncio.to_thread(path.write_text, data, "utf-8")
+    def write_private() -> None:
+        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(data)
+        os.replace(temp, path)
+        os.chmod(path, 0o600)
+
+    await asyncio.to_thread(write_private)
 
 
 async def _unlink(path: Path) -> None:
@@ -102,7 +112,8 @@ class MultiFileAuthState:
     @classmethod
     async def load(cls, folder: str | Path) -> MultiFileAuthState:
         p = Path(folder).expanduser()
-        await asyncio.to_thread(p.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(p.mkdir, parents=True, exist_ok=True, mode=0o700)
+        await asyncio.to_thread(os.chmod, p, 0o700)
 
         creds_path = p / "creds.json"
         if creds_path.exists():

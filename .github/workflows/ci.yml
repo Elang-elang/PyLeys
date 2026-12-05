@@ -57,4 +57,18 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
           python -m build
-          twine check dist/*
+          twine check --strict dist/*
+
+      - name: Install and import wheel
+        run: |
+          python -m venv /tmp/pyleys-wheel
+          /tmp/pyleys-wheel/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/pyleys-wheel/bin/python -c "import pyleys; from pyleys import WhatsAppClient, SocketConfig"
+
+      - name: Install and import source distribution
+        run: |
+          python -m venv /tmp/pyleys-sdist
+          /tmp/pyleys-sdist/bin/pip install dist/*.tar.gz
+          cd /tmp
+          /tmp/pyleys-sdist/bin/python -c "import pyleys; from pyleys import WhatsAppClient, SocketConfig"

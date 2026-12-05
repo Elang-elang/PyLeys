@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +28,14 @@ class MemoryKeyStore:
         return None
 
 
-def test_sqlite_store_restores_chats_contacts_and_history_anchors(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_sqlite_store_restores_chats_contacts_and_history_anchors(tmp_path: Path) -> None:
     assert SQLiteStore is not None
     path = tmp_path / "pyleys.sqlite3"
     store = SQLiteStore(path)
-    store.upsert_chat(ChatInfo(jid="test-group@g.us", name="Example group"))
-    store.upsert_contact(ContactInfo(jid="test-user@s.whatsapp.net", name="Example user"))
-    store.add_message(
+    await store.upsert_chat(ChatInfo(jid="test-group@g.us", name="Example group"))
+    await store.upsert_contact(ContactInfo(jid="test-user@s.whatsapp.net", name="Example user"))
+    await store.add_message(
         MessageInfo(
             id="oldest-message",
             chat_jid="test-group@g.us",
@@ -42,7 +45,7 @@ def test_sqlite_store_restores_chats_contacts_and_history_anchors(tmp_path: Path
             from_me=False,
         )
     )
-    store.close()
+    await store.close()
 
     restored = SQLiteStore(path)
 
@@ -56,7 +59,7 @@ def test_sqlite_store_restores_chats_contacts_and_history_anchors(tmp_path: Path
         False,
         None,
     )
-    restored.close()
+    await restored.close()
 
 
 @pytest.mark.asyncio
@@ -67,14 +70,14 @@ async def test_auth_folder_client_uses_persistent_store_by_default(tmp_path: Pat
 
     assert isinstance(client.store, SQLiteStore)
     assert client.store.path == auth_dir / "pyleys.sqlite3"
-    client.store.close()
+    await client.store.close()
 
 
 @pytest.mark.asyncio
 async def test_persisted_anchor_allows_safe_history_request_after_restart(tmp_path: Path) -> None:
     assert SQLiteStore is not None
     path = tmp_path / "pyleys.sqlite3"
-    SQLiteStore(path).add_message(
+    await SQLiteStore(path).add_message(
         MessageInfo(
             id="oldest-message",
             chat_jid="test-group@g.us",
@@ -104,4 +107,25 @@ async def test_persisted_anchor_allows_safe_history_request_after_restart(tmp_pa
     assert request.oldestMsgId == "oldest-message"
     assert request.oldestMsgTimestampMs == 1_700_000_000_000
     assert request.oldestMsgFromMe is False
-    client.store.close()
+    await client.store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_writes_run_off_the_event_loop_and_serialize(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "pyleys.sqlite3")
+    event_loop_thread = threading.get_ident()
+    original = store._upsert_chat
+    worker_threads: set[int] = set()
+
+    def record_worker_thread(chat: ChatInfo) -> None:
+        worker_threads.add(threading.get_ident())
+        original(chat)
+
+    store._upsert_chat = record_worker_thread  # type: ignore[method-assign]
+    await asyncio.gather(
+        *(store.upsert_chat(ChatInfo(jid=f"{index}@g.us", name=str(index))) for index in range(20))
+    )
+
+    assert worker_threads and event_loop_thread not in worker_threads
+    assert len(store.list_chats()) == 20
+    await store.close()

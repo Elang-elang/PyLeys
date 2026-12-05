@@ -65,7 +65,9 @@ async def test_send_message_forwards_quoted_option() -> None:
         return "sent"
 
     client._send_text_payload = send_text
-    assert await client.send_message("123@s.whatsapp.net", "reply", quoted=quoted) == "sent"
+    assert (
+        await client.send_message("123@s.whatsapp.net", {"text": "reply"}, quoted=quoted) == "sent"
+    )
     assert captured["quoted"] is quoted
 
 

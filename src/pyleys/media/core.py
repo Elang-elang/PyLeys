@@ -4,19 +4,28 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import http.client
+import io
+import ipaddress
 import json
 import secrets
+import socket
+import tempfile
 import urllib.parse
-import urllib.request
 import zlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import cast
+from typing import BinaryIO
 
-from ..crypto.aes import aes_decrypt_cbc_pkcs7, aes_encrypt_cbc_pkcs7
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from ..crypto.aes import _pkcs7_unpad, aes_decrypt_cbc_pkcs7, aes_encrypt_cbc_pkcs7
 from ..crypto.hkdf import hkdf_sha256
 from ..defaults import DEFAULT_ORIGIN
 
 _DEF_HOST = "mmg.whatsapp.net"
+DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES = 256 * 1024 * 1024
+_DOWNLOAD_CHUNK_SIZE = 64 * 1024
 
 # Mirrors Baileys Defaults (MIT) closely.
 _MEDIA_PATH_MAP: dict[str, str] = {
@@ -170,13 +179,14 @@ def decrypt_media_bytes(
     *,
     media_key: bytes,
     media_type: str,
-    validate_mac: bool = False,
+    validate_mac: bool = True,
 ) -> bytes:
     """
     Decrypt WhatsApp media bytes downloaded from MMG.
 
-    The on-wire payload is AES-CBC ciphertext with a trailing 10-byte MAC. This
-    function strips the MAC if present and optionally validates it.
+    The on-wire payload is AES-CBC ciphertext with a trailing 10-byte MAC. MAC
+    verification is enabled by default; set ``validate_mac=False`` only for a
+    known legacy payload that does not carry the MAC.
     """
 
     if not isinstance(enc_bytes, (bytes, bytearray, memoryview)):
@@ -187,12 +197,17 @@ def decrypt_media_bytes(
     mac: bytes | None = None
     ciphertext = raw
 
-    # Most media ends with 10 MAC bytes which makes the total length not a multiple of 16.
-    if len(raw) >= 10 and (len(raw) % 16) != 0 and ((len(raw) - 10) % 16) == 0:
+    # MAC is 10 bytes; AES-CBC ciphertext must be a multiple of 16 bytes.
+    has_mac = len(raw) >= 26 and ((len(raw) - 10) % 16) == 0
+    if has_mac:
         ciphertext = raw[:-10]
         mac = raw[-10:]
 
-    if validate_mac and mac is not None:
+    if validate_mac and mac is None:
+        raise ValueError("media MAC is missing or truncated")
+
+    if validate_mac:
+        assert mac is not None
         exp = hmac.new(keys.mac_key, keys.iv + ciphertext, hashlib.sha256).digest()[:10]
         if not hmac.compare_digest(exp, mac):
             raise ValueError("media MAC mismatch")
@@ -209,21 +224,235 @@ def url_from_direct_path(direct_path: str) -> str:
     return f"https://{_DEF_HOST}{direct_path}"
 
 
-def _download_bytes(url: str, *, origin: str = DEFAULT_ORIGIN) -> bytes:
-    req = urllib.request.Request(
+def _validate_download_url(url: str) -> tuple[urllib.parse.SplitResult, tuple[object, ...], int]:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("media URL must use HTTP(S) and include a hostname")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("media URL must not include credentials")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    if not 1 <= port <= 65535:
+        raise ValueError("media URL port must be between 1 and 65535")
+
+    hostname = parsed.hostname.rstrip(".").lower()
+    if hostname == "localhost" or hostname.endswith(".localhost") or hostname.endswith(".local"):
+        raise ValueError("media URL cannot target a local hostname")
+
+    try:
+        resolved = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"media hostname could not be resolved: {hostname}") from exc
+    if not resolved or any(not ipaddress.ip_address(item[4][0]).is_global for item in resolved):
+        raise ValueError("media URL cannot target a private or reserved address")
+    return parsed, resolved[0][4], port
+
+
+class _PinnedAddressMixin:
+    _resolved_address: tuple[object, ...]
+
+    def _connect_pinned(self, _address, timeout, source_address):  # type: ignore[no-untyped-def]
+        return socket.create_connection(self._resolved_address, timeout, source_address)
+
+
+class _PinnedHTTPConnection(_PinnedAddressMixin, http.client.HTTPConnection):
+    def __init__(self, host: str, port: int, address: tuple[object, ...], timeout: float) -> None:
+        self._resolved_address = address
+        super().__init__(host, port, timeout=timeout)
+        self._create_connection = self._connect_pinned
+
+
+class _PinnedHTTPSConnection(_PinnedAddressMixin, http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, address: tuple[object, ...], timeout: float) -> None:
+        self._resolved_address = address
+        super().__init__(host, port, timeout=timeout)
+        self._create_connection = self._connect_pinned
+
+
+_REDIRECT_STATUS = {301, 302, 303, 307, 308}
+
+
+def _open_download_response(
+    url: str, *, origin: str, timeout_s: float
+) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    for _ in range(6):
+        parsed, address, port = _validate_download_url(url)
+        host = parsed.hostname or ""
+        connection_type = (
+            _PinnedHTTPSConnection if parsed.scheme == "https" else _PinnedHTTPConnection
+        )
+        connection = connection_type(host, port, address, timeout_s)
+        target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+        try:
+            connection.request(
+                "GET",
+                target,
+                headers={"Origin": origin, "User-Agent": "pyleys/0.1"},
+            )
+            response = connection.getresponse()
+        except (OSError, http.client.HTTPException):
+            connection.close()
+            raise
+        if response.status not in _REDIRECT_STATUS or not response.getheader("Location"):
+            return connection, response
+        url = urllib.parse.urljoin(url, response.getheader("Location") or "")
+        connection.close()
+    raise ValueError("media URL exceeded the redirect limit")
+
+
+def _download_to_file(
+    url: str,
+    output: BinaryIO,
+    *,
+    origin: str = DEFAULT_ORIGIN,
+    max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
+    timeout_s: float = 30.0,
+) -> int:
+    if max_bytes is not None and max_bytes <= 0:
+        raise ValueError("max_bytes must be positive or None")
+    connection, response = _open_download_response(url, origin=origin, timeout_s=timeout_s)
+    try:
+        content_length = response.getheader("Content-Length")
+        if content_length is not None and max_bytes is not None:
+            try:
+                response_size = int(content_length)
+            except ValueError as exc:
+                raise ValueError("media response has invalid Content-Length") from exc
+            if response_size > max_bytes:
+                raise ValueError("media response exceeds max_bytes")
+
+        total = 0
+        while chunk := response.read(_DOWNLOAD_CHUNK_SIZE):
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise ValueError("media response exceeds max_bytes")
+            output.write(chunk)
+        if response.status < 200 or response.status >= 300:
+            raise http.client.HTTPException(f"media server returned HTTP {response.status}")
+        return total
+    finally:
+        response.close()
+        connection.close()
+
+
+def _download_bytes(
+    url: str,
+    *,
+    origin: str = DEFAULT_ORIGIN,
+    max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
+    timeout_s: float = 30.0,
+) -> bytes:
+    output = io.BytesIO()
+    _download_to_file(url, output, origin=origin, max_bytes=max_bytes, timeout_s=timeout_s)
+    return output.getvalue()
+
+
+async def download_bytes(
+    url: str,
+    *,
+    origin: str = DEFAULT_ORIGIN,
+    max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
+    timeout_s: float = 30.0,
+) -> bytes:
+    """Download HTTP(S) media with a size limit and local-address protection."""
+    return await asyncio.to_thread(
+        _download_bytes,
         url,
-        headers={
-            "Origin": origin,
-            "User-Agent": "pyleys/0.1",
-        },
-        method="GET",
+        origin=origin,
+        max_bytes=max_bytes,
+        timeout_s=timeout_s,
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return cast(bytes, resp.read())
 
 
-async def download_bytes(url: str, *, origin: str = DEFAULT_ORIGIN) -> bytes:
-    return await asyncio.to_thread(_download_bytes, url, origin=origin)
+def _decrypt_spooled_media(
+    source: BinaryIO,
+    *,
+    media_key: bytes,
+    media_type: str,
+    validate_mac: bool,
+):
+    keys = get_media_keys(media_key, media_type)
+    source.seek(0, 2)
+    total_size = source.tell()
+    has_mac = total_size >= 26 and (total_size - 10) % 16 == 0
+    if validate_mac and not has_mac:
+        raise ValueError("media MAC is missing or truncated")
+    ciphertext_size = total_size - 10 if has_mac else total_size
+    if ciphertext_size == 0 or ciphertext_size % 16:
+        raise ValueError("invalid media ciphertext length")
+
+    if has_mac and validate_mac:
+        mac = hmac.new(keys.mac_key, keys.iv, hashlib.sha256)
+        source.seek(0)
+        remaining = ciphertext_size
+        while remaining:
+            chunk = source.read(min(_DOWNLOAD_CHUNK_SIZE, remaining))
+            if not chunk:
+                raise ValueError("media ciphertext is truncated")
+            mac.update(chunk)
+            remaining -= len(chunk)
+        received_mac = source.read(10)
+        if not hmac.compare_digest(mac.digest()[:10], received_mac):
+            raise ValueError("media MAC mismatch")
+
+    source.seek(0)
+    decryptor = Cipher(algorithms.AES(keys.cipher_key), modes.CBC(keys.iv)).decryptor()
+    remaining = ciphertext_size
+    pending = b""
+    while remaining:
+        chunk = source.read(min(_DOWNLOAD_CHUNK_SIZE, remaining))
+        if not chunk:
+            raise ValueError("media ciphertext is truncated")
+        remaining -= len(chunk)
+        pending += decryptor.update(chunk)
+        if len(pending) > 16:
+            yield pending[:-16]
+            pending = pending[-16:]
+    tail = _pkcs7_unpad(pending + decryptor.finalize())
+    if tail:
+        yield tail
+
+
+def _next_media_chunk(iterator) -> bytes | None:
+    try:
+        return next(iterator)
+    except StopIteration:
+        return None
+
+
+async def download_and_decrypt_media_stream(
+    *,
+    direct_path: str | None = None,
+    url: str | None = None,
+    media_key: bytes,
+    media_type: str,
+    origin: str = DEFAULT_ORIGIN,
+    validate_mac: bool = True,
+    max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
+    timeout_s: float = 30.0,
+) -> AsyncIterator[bytes]:
+    """Download to a spooled file, verify its MAC, then yield decrypted chunks."""
+    if url is None:
+        if not direct_path:
+            raise ValueError("either url or direct_path is required")
+        url = url_from_direct_path(direct_path)
+
+    with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b") as source:
+        await asyncio.to_thread(
+            _download_to_file,
+            url,
+            source,
+            origin=origin,
+            max_bytes=max_bytes,
+            timeout_s=timeout_s,
+        )
+        chunks = _decrypt_spooled_media(
+            source,
+            media_key=media_key,
+            media_type=media_type,
+            validate_mac=validate_mac,
+        )
+        while chunk := await asyncio.to_thread(_next_media_chunk, chunks):
+            yield chunk
 
 
 async def download_and_decrypt_media(
@@ -233,23 +462,30 @@ async def download_and_decrypt_media(
     media_key: bytes,
     media_type: str,
     origin: str = DEFAULT_ORIGIN,
-    validate_mac: bool = False,
+    validate_mac: bool = True,
+    max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
+    timeout_s: float = 30.0,
 ) -> bytes:
     """
     Download and AES-CBC decrypt a WhatsApp media payload.
 
-    This strips the trailing 10-byte MAC if present. MAC validation can be enabled
-    via `validate_mac=True`.
+    This verifies and strips the trailing 10-byte MAC by default. ``max_bytes``
+    bounds the encrypted response size; pass ``None`` only for trusted large media.
     """
 
-    if url is None:
-        if not direct_path:
-            raise ValueError("either url or direct_path is required")
-        url = url_from_direct_path(direct_path)
-    enc = await download_bytes(url, origin=origin)
-    return decrypt_media_bytes(
-        enc, media_key=media_key, media_type=media_type, validate_mac=validate_mac
-    )
+    plaintext = bytearray()
+    async for chunk in download_and_decrypt_media_stream(
+        direct_path=direct_path,
+        url=url,
+        media_key=media_key,
+        media_type=media_type,
+        origin=origin,
+        validate_mac=validate_mac,
+        max_bytes=max_bytes,
+        timeout_s=timeout_s,
+    ):
+        plaintext.extend(chunk)
+    return bytes(plaintext)
 
 
 def inflate_zlib(data: bytes) -> bytes:

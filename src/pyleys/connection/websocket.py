@@ -16,7 +16,12 @@ from ..exceptions import TransportError
 class WebSocketConfig:
     url: str
     connect_timeout_s: float = 20.0
+    max_size: int | None = 64 * 1024 * 1024
     extra_headers: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.max_size is not None and self.max_size <= 0:
+            raise ValueError("max_size must be positive or None")
 
 
 class WebSocketTransport:
@@ -43,7 +48,7 @@ class WebSocketTransport:
         try:
             connect_kwargs: dict[str, Any] = {
                 "origin": DEFAULT_ORIGIN,
-                "max_size": None,
+                "max_size": self.cfg.max_size,
                 "open_timeout": self.cfg.connect_timeout_s,
                 # WhatsApp Web expects application-layer pings (XMPP IQ ping).
                 # The server may not respond to WS-level pings, so disable them.

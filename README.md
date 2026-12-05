@@ -165,11 +165,10 @@ async for batch in incoming:
 
 ## Sending messages
 
-`send_message()` accepts text or one `MessageContent` mapping. Media inputs may
-be `bytes`, bytes-like values, or `pathlib.Path`.
+`send_message()` accepts one `MessageContent` mapping; use `{"text": ...}` for text. Media inputs may be bytes-like values, `pathlib.Path`, a local path string, or an HTTP(S) URL.
 
 ```python
-await client.send_message(jid, "Hello")
+await client.send_message(jid, {"text": "Hello"})
 await client.send_message(jid, {"image": Path("photo.jpg"), "caption": "Hi"})
 await client.send_message(jid, {"audio": Path("song.mp3")})
 await client.send_message(jid, {"audio": audio_bytes, "ptt": True})
@@ -239,7 +238,7 @@ retrying; set `SocketConfig(auto_reconnect=False)` to opt out.
 community = await client.create_community("Team", "Team announcements")
 groups = await client.fetch_community_groups(community.id)
 if groups.linked_groups:
-    await client.send_message(groups.linked_groups[0].id, "Hello community")
+    await client.send_message(groups.linked_groups[0].id, {"text": "Hello community"})
 ```
 
 Incoming call offers arrive as `stanza.call` nodes. PyLeys sends the protocol

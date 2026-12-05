@@ -97,7 +97,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-For phone-number pairing, call `await client.request_pairing_code(phone_number)` after `connect()` has opened the socket, then enter the code in WhatsApp → Linked devices → Link with phone number.
+For phone-number pairing, call `await client.request_pairing_code(phone_number)` after `connect()` has opened the socket, then enter the code in WhatsApp → Linked devices → Link with phone number. It returns `None` without requesting a code if the auth state is already registered or has a linked identity (`creds.me`).
+
+`await client.safety_request_pairing_code(phone_number)` is an equivalent
+guarded entry point: it returns a code only when the auth state is unregistered
+and has no linked identity.
 
 ## Socket configuration
 
@@ -110,6 +114,7 @@ For phone-number pairing, call `await client.request_pairing_code(phone_number)`
 | `browser` | `Browsers.mac_os()` | `(operating_system, browser_name)` tuple. |
 | `country_code` | `"US"` | Client country code. |
 | `connect_timeout_s` | `20.0` | Connection/handshake timeout. |
+| `max_size` | `67108864` | Maximum WebSocket frame size in bytes; `None` disables the limit. |
 | `keep_alive_interval_s` | `30.0` | Protocol keepalive interval. |
 | `auto_reconnect` | `True` | Reconnect after an unexpected connection close. |
 | `reconnect_delay_s` | `1.0` | Initial reconnect delay. |
@@ -127,6 +132,11 @@ Browsers.windows("Chrome")
 Browsers.android("Chrome")
 Browsers.appropriate("Chrome")
 ```
+
+Desktop Web identities are available for Ubuntu/Linux, macOS, and Windows. The
+Android identity is experimental and has no compatibility guarantee; PyLeys does
+not provide an iOS app identity. These are WebSocket client identity profiles,
+not a list of verified native WhatsApp apps.
 
 ## Authentication and session persistence
 
@@ -161,7 +171,7 @@ Use these class constructors when you need to manage persistence yourself. Each 
 
 ```python
 client, auth_state = await WhatsAppClient.from_auth_folder(
-    "./auth", socket=SocketConfig(), store_path="./cache.sqlite3"
+    "./auth", config=SocketConfig(), store_path="./cache.sqlite3"
 )
 client, auth_state = await WhatsAppClient.from_auth_file("./session.json")
 client, auth_state = await WhatsAppClient.from_auth_database("./session.sqlite3")
@@ -185,7 +195,9 @@ Signal keys are written through the same backend key store. Auth layouts:
 | `SingleFileAuthState` | Credentials and keys in one JSON file. |
 | `SQLiteAuthState` | Credentials and keys in SQLite tables. |
 
-`auth_folder` stores the default chat cache in `pyleys.sqlite3` inside the auth folder. For `auth_file`, the default cache is `pyleys.sqlite3` beside the auth file. `auth_database` also uses that database for the chat cache unless `store_path` is provided.
+Auth files and databases are protected with restrictive filesystem permissions and atomic file replacement where applicable. Their contents are not encrypted by PyLeys; protect the directory and backups. `auth_folder` stores the default chat cache in `pyleys.sqlite3` inside the auth folder. For `auth_file`, the default cache is `pyleys.sqlite3` beside the auth file. `auth_database` also uses that database for the chat cache unless `store_path` is provided.
+
+`SQLiteStore` serves reads from memory. Its `upsert_chat()`, `upsert_contact()`, `add_message()`, and `close()` methods are async and perform SQLite work in a worker thread. The client factories also load the initial cache off the event loop.
 
 Every auth layout contains session secrets. Keep it out of commits, logs, and unnecessary access.
 
@@ -276,11 +288,22 @@ async for batch in messages:
 
 ### Event buffering
 
-`buffer()` holds mergeable state events. `flush()` closes one buffer level and dispatches a batch when ready. `process(handler)` receives a mapping of consolidated events and returns a function that removes the processor. `create_buffered_function(work)` wraps an async function so events emitted during the operation are grouped.
+`buffer()` holds mergeable state events. `await flush()` closes one buffer level and dispatches a batch when ready. Public event delivery uses a bounded FIFO queue (256 batches); a slow listener applies backpressure instead of growing memory without limit. `client.event_queue_size` reports the current backlog. `process(handler)` receives a mapping of consolidated events and returns a function that removes the processor. `create_buffered_function(work)` wraps an async function so events emitted during the operation are grouped.
 
 Use these APIs only when an application needs state-change batching; `on()` listeners are enough for most bots.
 
-Listeners that raise exceptions are reported through `listener.error`. Additional protocol events such as `node`, `node.outgoing`, `node.unhandled`, `presence`, `app_state.sync`, and `stanza.<tag>` are available for low-level observation.
+Application listener and processor failures are reported as `EventEmitterError` through `error` and the matching hierarchical event, then dispatch continues. A failing internal protocol handler is reported the same way and then re-raised so protocol processing retains its failure behavior. For example, a failing `messages.upsert` handler emits `error`, `error.messages`, and `error.messages.upsert` with the same payload. A failing error handler is sent to the asyncio loop exception handler.
+
+```python
+from pyleys import EventEmitterError
+
+
+@client.on("error.messages.upsert")
+def on_message_handler_error(failure: EventEmitterError) -> None:
+    print(failure.listener, failure.value, failure.error)
+```
+
+Additional protocol events such as `node`, `node.outgoing`, `node.unhandled`, `presence`, `app_state.sync`, and `stanza.<tag>` are available for low-level observation.
 
 ## Message model
 
@@ -317,10 +340,10 @@ async def on_messages(batch: MessageUpsert) -> None:
 `send_message()` is the single public entry point for sending messages:
 
 ```python
-message_id = await client.send_message(jid, "Hello")
+message_id = await client.send_message(jid, {"text": "Hello"})
 ```
 
-The `content` argument is a text string or a mapping containing exactly one message type. Media accepts `bytes`, bytes-like values, or `pathlib.Path`.
+The `content` argument is a mapping containing exactly one message type. Text is sent as `{"text": ...}`; plain strings are rejected. Media accepts bytes-like values, `pathlib.Path`, a local path string, or an HTTP(S) URL.
 
 | Mapping content | Value | Relevant options |
 | --- | --- | --- |
@@ -330,8 +353,7 @@ The `content` argument is a text string or a mapping containing exactly one mess
 | `{"voice_note": ...}` | `bytes \| Path` | `mimetype`, `seconds`, `waveform`, `upload_timeout_s`, `mentions`, `mention_all`, `view_once`. |
 | `{"video": ...}` | `bytes \| Path` | `caption`, `mimetype`, `seconds`, dimensions, `gif_playback`, thumbnail, `mentions`, `mention_all`, `view_once`. |
 | `{"document": ...}` | `bytes \| Path` | `caption`, `mimetype`, `filename`, `title`, `page_count`, timeout. |
-| `{"sticker": ...}` | `bytes \| Path` | `mimetype`, dimensions, `is_animated`, thumbnail, timeout. |
-| `{"sticker_audio": {...}}` | mapping | WebP `sticker`, Ogg/Opus `audio`, `seconds` duration, 64-byte `waveform` (levels 0–100), and optional sticker metadata. |
+| `{"sticker": ...}` | `bytes \| Path` | `mimetype`, dimensions, `is_animated`, `is_lottie`, `accessibility_label`, `creator`, `name_pack`, `ai_creator`, `emojis`, `pack_id`, optional `audio`, `seconds`, `waveform`, thumbnail, and timeout. |
 | `{"location": {...}}` | mapping | `latitude`, `longitude`, `name`, `address`, `comment`. |
 | `{"contact": {...}}` | mapping | `display_name`, `vcard`. |
 | `{"contacts": [...]}` | list of tuples | `[(display_name, vcard), ...]`, optional `display_name`. |
@@ -352,6 +374,17 @@ The `content` argument is a text string or a mapping containing exactly one mess
 | `{"edit": {...}}` | mapping | `key: WAMessageKey`, `text`. |
 | `{"delete": ...}` | `WAMessageKey` | Target message to delete. |
 | `{"pin": ...}` | `WAMessageKey` | Pin with `type=1` and `time` 86400 (24 hours), 604800 (7 days), or 2592000 (30 days); `type=2` unpins. |
+
+For an already-built WAProto message, use `relay_message()` directly:
+
+```python
+from pyleys.proto import WAProto_pb2 as proto
+
+message = proto.Message(conversation="Prepared protobuf")
+await client.relay_message(jid, message, wait_ack=True)
+```
+
+Sticker `creator`, `name_pack`, `pack_id`, and `emojis` are written to the WebP EXIF pack data. `is_lottie`, `accessibility_label`, and `ai_creator` map to their sticker protobuf fields.
 
 ### Message builder
 
@@ -395,15 +428,18 @@ await client.send_message(jid, {"audio": Path("note.ogg"), "ptt": True})
 await client.send_message(
     jid,
     {
-        "sticker_audio": {
-            "sticker": Path("sticker.webp"),
-            "audio": Path("sticker-audio.ogg"),  # Ogg/Opus
-            "seconds": 2,
-            "is_animated": True,
-        }
+        "sticker": Path("sticker.webp"),
+        "audio": Path("sticker-audio.ogg"),  # Ogg/Opus
+        "seconds": 2,
+        "is_animated": True,
+        "creator": "PyLeys",
+        "name_pack": "Demo pack",
+        "ai_creator": True,
     },
 )
-await client.send_message(jid, "Hello @6281234567890", mentions=["6281234567890@s.whatsapp.net"])
+await client.send_message(
+    jid, {"text": "Hello @6281234567890"}, mentions=["6281234567890@s.whatsapp.net"]
+)
 await client.send_message(jid, {"image": Path("photo.jpg"), "view_once": True})
 await client.send_message(jid, {"document": Path("report.pdf"), "filename": "report.pdf"})
 await client.send_message(jid, {"location": {"latitude": -6.2, "longitude": 106.8}})
@@ -638,19 +674,33 @@ message ID; `wait_ack=True` waits for an ACK, not for a read receipt.
 
 ## Downloading media
 
-`download_message_media(message, validate=True)` downloads and decrypts
+`download_message_media(message, validate=True, max_bytes=256 MiB, timeout_s=30, stream=False)` downloads and decrypts
 `imageMessage`, `audioMessage`, `documentMessage`, `videoMessage`, and
 `stickerMessage`, including media inside view-once/ephemeral wrappers. The input
 may be `WAMessage.message` or a WAProto `WebMessageInfo`; the result is
-plaintext bytes.
+plaintext bytes. Set `stream=True` to receive an `AsyncIterator[bytes]` instead.
 
 ```python
 plain_bytes = await client.download_message_media(message.message)
 Path("download.bin").write_bytes(plain_bytes)
 ```
 
-`validate=True` checks the file hash when the message provides one. Location and
-contact media have no file payload to download.
+`validate=True` checks both the encrypted media MAC and plaintext file hash when provided. Downloads are limited to 256 MiB by default; pass `max_bytes=None` to disable the limit. Only HTTP(S) URLs resolving to public addresses are accepted, including redirects. Each resolved address is pinned for its connection and every redirect is validated again. `timeout_s` controls the request timeout. Location and contact media have no file payload to download.
+
+Set `stream=True` to consume the media in chunks. The encrypted response is
+streamed into a spooled temporary file, its MAC is checked before any decrypted
+chunk is yielded, and plaintext is then decrypted incrementally. The file hash
+is checked when the iterator is exhausted.
+
+```python
+with open("media.bin", "wb") as output:
+    stream = await client.download_message_media(message.message, stream=True)
+    async for chunk in stream:
+        output.write(chunk)
+```
+
+`download_message_media_stream()` remains available as an explicit streaming
+method.
 
 If a media URL has expired, `update_media_message(message, timeout_s=60.0)`
 asks the primary device to re-upload it. The method waits for
@@ -747,12 +797,12 @@ fields that are not modeled remain available.
 | `delete_products(product_ids)` | Delete products and return the server-reported count. |
 
 Text or media posts use the single `send_message()` API with the channel JID,
-for example `await client.send_message("123456789@newsletter", "Announcement")`.
+for example `await client.send_message("123456789@newsletter", {"text": "Announcement"})`.
 Newsletters send a `plaintext` envelope; messages do not use per-recipient
 Signal encryption like normal chats.
 
 ```python
-await client.send_message("123456789@newsletter", "New announcement")
+await client.send_message("123456789@newsletter", {"text": "New announcement"})
 await client.send_message(
     "123456789@newsletter", {"image": Path("poster.jpg"), "caption": "Full details"}
 )
@@ -794,6 +844,14 @@ uploads are not available.
 | `set_recording(jid, recording=True)` | Recording helper; `False` sends paused. |
 | `fetch_privacy_settings()` | Fetch privacy settings keyed by WhatsApp category. |
 | `update_privacy_setting(name, value)` | Change `messages`, `calladd`, `last`, `online`, `profile`, `status`, `readreceipts`, or `groupadd`. |
+| `update_messages_privacy(value)` | Change the `messages` privacy category. |
+| `update_call_privacy(value)` | Change the `calladd` privacy category. |
+| `update_last_seen_privacy(value)` | Change the `last` privacy category. |
+| `update_online_privacy(value)` | Change the `online` privacy category. |
+| `update_profile_picture_privacy(value)` | Change the `profile` privacy category. |
+| `update_status_privacy(value)` | Change the `status` privacy category. |
+| `update_read_receipts_privacy(value)` | Change the `readreceipts` privacy category. |
+| `update_groups_add_privacy(value)` | Change the `groupadd` privacy category. |
 | `fetch_blocklist()` / `update_block_status(jid, action)` | Read the blocklist, or block/unblock a contact whose PN/LID mapping is known. |
 | `update_default_disappearing_mode(duration_s)` | Set the default disappearing-message duration; `0` disables it. |
 
@@ -834,12 +892,13 @@ Main types exported from `pyleys`:
 | Type | Description |
 | --- | --- |
 | `WhatsAppClient` | High-level client for events, messages, groups, profiles, and sync. |
+| `WAClient` | Alias for `WhatsAppClient`. |
 | `SocketConfig`, `ClientConfig` | Socket and client configuration. |
 | `BrowserIdentity`, `Browsers` | Browser/platform identities. |
 | `MessageContent`, `SendOptions` | TypedDict for the `send_message()` payload and options. |
 | `ButtonsSpec`, `CarouselSpec`, `ListSpec`, `NativeFlowSpec`, `TemplateButtonsSpec`, `RichHtmlSpec`, `RichResponseSpec` | Interactive and Rich Response payload shapes. |
 | `MessageUpsert`, `WAMessage`, `WAMessageKey` | Message models and identity. |
-| `DecryptedMessage`, `EventHandler` | Event payloads and typing. |
+| `DecryptedMessage`, `EventHandler`, `EventEmitterError` | Event payloads, handler typing, and listener failure data. |
 | `ConnectionUpdate` | Connection/pairing changes. |
 | `GroupMetadata`, `GroupParticipant` | Group metadata. |
 | `CommunityMetadata`, `CommunityGroups`, `CommunityGroup`, `CommunityParticipant` | Community metadata. |
@@ -878,15 +937,15 @@ and types through `py.typed`.
 
 | Group | Public methods |
 | --- | --- |
-| Connection | `connect()`, `request_pairing_code(phone_number) -> str`, `disconnect()` |
+| Connection | `connect()`, `request_pairing_code(phone_number) -> str | None`, `safety_request_pairing_code(phone_number) -> str | None`, `disconnect()` |
 | Events | `on(event, listener)`, `once(event, listener)`, `off(event, listener)`, `remove_all_listeners(event=None)`, `wait_for(event, *, predicate=None, timeout_s=None)`, `iter_messages()` |
-| Event buffering | `buffer()`, `flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
+| Event buffering | `buffer()`, `await flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
 | Contacts and groups | `get_contact(jid)`, `get_display_name(jid)`, `resolve_group_name(jid)` |
 | Group operations | `create_group(subject, participants)`, `fetch_all_groups()`, `group_join_requests(jid)`, `update_group_join_requests(jid, participants, action)`, `leave_group(jid)`, `update_group_subject(jid, subject)`, `update_group_participants(jid, participants, action)`, `group_invite_code(jid)`, `revoke_group_invite(jid)`, `accept_group_invite(code)` |
 | Community operations | `community_metadata(jid)`, `fetch_all_communities()`, `create_community(subject, description="")`, `create_community_group(subject, participants, community_jid)`, `leave_community(jid)`, `update_community_subject(jid, subject)`, `update_community_description(jid, description)`, `link_community_group(group_jid, community_jid)`, `unlink_community_group(group_jid, community_jid)`, `fetch_community_groups(jid)`, `update_community_participants(jid, participants, action)`, `community_invite_code(jid)`, `revoke_community_invite(jid)`, `accept_community_invite(code)`, `community_invite_info(code)` |
 | Newsletters and business | `newsletter_create(name, description=None)`, `newsletter_metadata(key, lookup_type="jid")`, `newsletter_follow(jid)`, `newsletter_unfollow(jid)`, `newsletter_mute(jid)`, `newsletter_unmute(jid)`, `newsletter_update(jid, **updates)`, `newsletter_update_picture(jid, image)`, `newsletter_remove_picture(jid)`, `newsletter_fetch_messages(jid, ...)`, `subscribe_newsletter_updates(jid)`, `newsletter_react_message(jid, server_id, reaction=None)`, `get_business_profile(jid)`, `update_business_profile(...)`, `get_catalog(jid, ...)`, `get_collections(jid, ...)`, `get_order_details(order_id, token_base64)`, `delete_products(product_ids)` |
-| Messages and media | `send_message(jid, content, **send_options) -> str`, `download_message_media(msg, *, validate=True) -> bytes`, `update_media_message(message, *, timeout_s=60.0) -> WAMessage` |
-| Profiles and receipts | `profile_picture_url(jid, *, picture_type="preview", timeout_s=20.0, update_store=True)`, `fetch_status(*jids, timeout_s=20.0, update_store=True)`, `set_status(status, *, timeout_s=20.0)`, `send_receipt(jid, message_id, *, participant=None, receipt_type="read")`, `read_messages(messages)`, `fetch_privacy_settings()`, `update_privacy_setting(name, value)`, `fetch_blocklist()`, `update_block_status(jid, action)`, `update_default_disappearing_mode(duration_s)` |
+| Messages and media | `send_message(jid, content, **send_options) -> str`, `download_message_media(msg, *, stream=False) -> bytes | AsyncIterator[bytes]`, `download_message_media_stream(msg, ...) -> AsyncIterator[bytes]`, `update_media_message(message, *, timeout_s=60.0) -> WAMessage` |
+| Profiles and receipts | `profile_picture_url(jid, *, picture_type="preview", timeout_s=20.0, update_store=True)`, `fetch_status(*jids, timeout_s=20.0, update_store=True)`, `set_status(status, *, timeout_s=20.0)`, `send_receipt(jid, message_id, *, participant=None, receipt_type="read")`, `read_messages(messages)`, `fetch_privacy_settings()`, `update_privacy_setting(name, value)`, `update_messages_privacy(value)`, `update_call_privacy(value)`, `update_last_seen_privacy(value)`, `update_online_privacy(value)`, `update_profile_picture_privacy(value)`, `update_status_privacy(value)`, `update_read_receipts_privacy(value)`, `update_groups_add_privacy(value)`, `fetch_blocklist()`, `update_block_status(jid, action)`, `update_default_disappearing_mode(duration_s)` |
 | Presence | `set_presence(available=True)`, `send_chatstate(jid, state)`, `set_typing(jid, typing=True)`, `set_recording(jid, recording=True)` |
 | Chat settings | `archive_chat(jid, archived=True, *, messages=None)`, `mute_chat(jid, mute_until_ms=0)`, `pin_chat(jid, pinned=True)`, `star_message(jid, message_id, *, from_me, starred=True)`, `mark_chat_read(jid, messages, *, read=True)`, `clear_chat(jid, messages)`, `delete_chat(jid, messages)`, `delete_message_for_me(message, *, delete_media=False)`, `update_disable_link_previews_privacy(disabled)`, `add_or_edit_quick_reply(shortcut, message, *, timestamp=None)`, `remove_quick_reply(timestamp)`, `update_label(...)`, `set_chat_label(jid, label_id, labeled=True)`, `set_message_label(jid, message_id, label_id, labeled=True)` |
 | Sync | `request_full_history_sync()`, `request_chat_history(chat_jid, *, count=50)`, `resync_app_state(*, collections=None, validate_macs=True, fallback_on_mac_mismatch=True, timeout_s=60.0, max_attempts=6)` |
@@ -903,12 +962,13 @@ Specific exceptions live in `pyleys.exceptions`:
 | Exception | Meaning |
 | --- | --- |
 | `PyLeysError` | Base error. |
-| `TransportError` | WebSocket or transport failure. |
-| `HandshakeError` | Noise/login handshake failure. |
-| `DecodeError`, `EncodeError` | Binary-node decode/encode failure. |
+| `ConnectionError` | Base for connection and transport failures. |
+| `TransportError`, `HandshakeError` | WebSocket transport or Noise/login handshake failure. |
+| `ProtocolError`, `DecodeError`, `EncodeError` | Protocol and binary-node decode/encode failures. |
 | `AuthError` | Auth load/save failure. |
-| `SendRejectedError` | Server rejected a message; `code` and `ack_attrs` are available. |
-| `MediaUploadError`, `MediaDownloadError`, `MediaRetryError` | Media upload, download/decrypt, or retry failed. |
+| `MessageError`, `SendRejectedError` | Message failure; server rejection exposes `code` and `ack_attrs`. |
+| `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError` | Media upload, download/decrypt, or retry failure. |
+| `SignalError`, `AppStateError` | Signal or app-state processing failure; both inherit `PyLeysError`. |
 
 Payload validation can also raise `TypeError` or `ValueError` before a request is sent.
 

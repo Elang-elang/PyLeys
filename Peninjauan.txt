@@ -1,0 +1,238 @@
+Ringkasan Audit Teknis PyLeys
+
+Evaluasi Repository GitHub dan Source Distribution PyPI 0.1.0a2
+
+Dokumen ini merangkum ulasan teknis terhadap dua arsip:
+
+- "pyleys-0.1.0a2.tar.gz" — PyPI.
+- "PyLeys-master.zip" — GitHub.
+
+1. Ringkasan Eksekutif
+
+PyLeys memiliki cakupan implementasi yang luas untuk library Python yang mengadopsi protokol WhatsApp Web. Modulnya mencakup WebSocket, Noise, Signal, autentikasi, App State, media, protobuf, binary node, dan pengelolaan pesan.
+
+Struktur modular dan test suite merupakan nilai positif.
+
+Kelemahan utama berada pada:
+
+- Maintainability.
+- Ketahanan asynchronous.
+- Keamanan penyimpanan credential.
+- Validasi integritas media.
+- Pengujian integrasi dengan WhatsApp nyata.
+
+Kesimpulan: PyLeys menjanjikan, tetapi masih memerlukan hardening sebelum direkomendasikan untuk penggunaan production.
+
+2. Perbandingan GitHub dan PyPI
+
+Pemeriksaan terhadap kedua arsip menemukan:
+
+Pemeriksaan| Hasil
+File repository yang cocok| 122
+File tambahan pada PyPI| 1 ("PKG-INFO")
+Perbedaan source code| 0
+
+Tidak ditemukan perbedaan isi source code antara kedua arsip yang dibandingkan.
+
+Hasil ini hanya berlaku untuk arsip yang diberikan, bukan bukti bahwa arsip GitHub merupakan commit terbaru.
+
+3. Hasil Pengujian
+
+Test suite dilaporkan lulus:
+
+Pengujian| Hasil
+Total test| 78
+Test berhasil| 78
+File pengujian| 21
+Waktu| ±0,65 detik
+Python| 3.13
+
+Cakupan pengujian meliputi:
+
+- Noise dan kriptografi.
+- Signal.
+- Pairing.
+- Media.
+- App State.
+- Storage.
+- WebSocket.
+- Event emitter.
+- Binary node.
+
+Kelulusan unit test tidak membuktikan kompatibilitas penuh dengan server WhatsApp. Pengujian integrasi, jangka panjang, dan perubahan protokol tetap diperlukan.
+
+4. Temuan dan Kekurangan Utama
+
+4.1. "client.py" terlalu besar
+
+File "client.py" dilaporkan memiliki sekitar 6.301 baris dan memuat terlalu banyak tanggung jawab, termasuk:
+
+- API client.
+- Pengelolaan pesan.
+- Kontak dan grup.
+- History synchronization.
+- Dekripsi pesan.
+- App State.
+- Event dispatching.
+
+Dampak: coupling meningkat, debugging sulit, dan perubahan kecil berpotensi menyebabkan regresi.
+
+Rekomendasi: pecah handler berdasarkan domain tanpa mengubah API publik secara mendadak.
+
+4.2. Exception ditelan
+
+Ditemukan banyak penggunaan "except Exception", termasuk blok "pass" pada pemrosesan App State.
+
+Dampak: kegagalan sinkronisasi dapat tersembunyi dan sulit didiagnosis.
+
+Rekomendasi: gunakan exception spesifik dan laporkan kesalahan melalui logging atau event diagnostik.
+
+4.3. Event queue tidak terbatas
+
+"AsyncEventEmitter" menggunakan "asyncio.Queue" tanpa kapasitas dan menjalankan listener secara berurutan.
+
+Dampak: listener lambat dapat menyebabkan backlog dan peningkatan konsumsi memori.
+
+Rekomendasi:
+
+- Tambahkan backpressure.
+- Berikan batas antrean.
+- Tambahkan metrik queue.
+- Perbaiki lifecycle dan shutdown dispatcher.
+
+4.4. Keamanan authentication store
+
+Credential dan material kunci disimpan sebagai JSON tanpa enkripsi pada lapisan penyimpanan yang dibahas.
+
+Dampak: kebocoran direktori session dapat mengekspos material autentikasi yang sensitif.
+
+Rekomendasi:
+
+- Perketat permission file.
+- Pertimbangkan backend terenkripsi.
+- Gunakan atomic write pada multi-file store.
+- Amankan lifecycle dan penghapusan session.
+
+4.5. Validasi MAC media
+
+Fungsi dekripsi media dilaporkan menggunakan "validate_mac=False" sebagai nilai default.
+
+Dampak: integritas ciphertext tidak otomatis diverifikasi pada format yang memerlukan MAC.
+
+Rekomendasi: wajibkan verifikasi MAC untuk format yang mensyaratkannya dan tolak data dengan autentikasi tidak valid.
+
+4.6. Pengunduhan media
+
+Pengunduhan menggunakan "urllib" melalui "asyncio.to_thread()".
+
+Pendekatan ini menghindari blocking langsung pada event loop, tetapi belum ideal untuk:
+
+- Streaming download.
+- Pembatasan ukuran respons.
+- Timeout terpisah.
+- Validasi URL.
+- Pengendalian redirect.
+
+Rekomendasi: gunakan HTTP client asynchronous dengan streaming dan validasi yang ketat.
+
+4.7. Noise dan WebSocket
+
+Komponen handshake dan framing merupakan bagian protokol yang kritis.
+
+Pengujian tambahan diperlukan untuk:
+
+- Frame terfragmentasi.
+- Beberapa frame dalam satu chunk.
+- Payload malformed.
+- Batas ukuran payload.
+- Koneksi terputus saat handshake.
+
+Konfigurasi "max_size=None" pada WebSocket sebaiknya diganti dengan batas yang dapat dikonfigurasi.
+
+4.8. Metadata client statis
+
+Sejumlah metadata perangkat dan versi tampak statis.
+
+Rekomendasi: satukan konfigurasi profil client, dokumentasikan asal nilai, dan uji serialisasi payload.
+
+4.9. SQLite sinkron
+
+"SQLiteStore" menggunakan operasi "sqlite3" sinkron yang dapat menghambat event loop ketika beban meningkat.
+
+Rekomendasi: pertimbangkan worker database dan lakukan pengujian concurrent writes serta recovery.
+
+4.10. API, dokumentasi, dan release
+
+Dokumentasi perlu dilengkapi dengan pembahasan:
+
+- Lifecycle client.
+- Reconnect.
+- Event listener.
+- Error handling.
+- Multi-account.
+- Pengiriman dan penerimaan media.
+- History synchronization.
+
+Pipeline CI/CD juga perlu menguji wheel dan source distribution hasil build.
+
+5. Hal yang Sudah Baik
+
+Beberapa aspek positif PyLeys:
+
+1. Pemisahan modul seperti crypto, Signal, auth, App State, media, connection, dan binary node.
+2. Penggunaan type hints dan penyediaan "py.typed".
+3. Schema protobuf disertakan sehingga tidak perlu mengambil schema saat runtime.
+4. Tersedianya beberapa pilihan authentication backend.
+5. Verifikasi sertifikat Noise dilaporkan aktif secara default.
+6. Dokumentasi bilingual.
+7. Test suite sebagai fondasi pengembangan.
+
+6. Prioritas Perbaikan
+
+Prioritas| Area| Tindakan Utama
+P0 — Kritis| Authentication| Perketat permission credential, pertimbangkan enkripsi, dan amankan lifecycle session.
+P0 — Kritis| Media cryptography| Wajibkan verifikasi MAC untuk format yang mensyaratkannya.
+P0 — Kritis| Error handling| Hindari menelan exception dan sediakan error yang dapat didiagnosis.
+P1 — Tinggi| Client dan event| Pecah "client.py", tambahkan backpressure, dan rapikan shutdown task.
+P1 — Tinggi| WebSocket dan Noise| Batasi ukuran payload dan perluas pengujian handshake/framing.
+P1 — Tinggi| Media download| Gunakan streaming async, batas ukuran, timeout, dan validasi URL.
+P2 — Menengah| Storage dan API| Optimalkan SQLite, rapikan exception hierarchy, dan lengkapi dokumentasi.
+P2 — Menengah| CI/CD| Uji artefak wheel/sdist, kompatibilitas Python, lint, dan type checking.
+
+7. Penilaian Keseluruhan
+
+Nilai keseluruhan: 7,0/10
+
+Penilaian subjektif berdasarkan ulasan sebelumnya, bukan benchmark, audit keamanan formal, atau sertifikasi.
+
+Nilai tersebut mencerminkan cakupan fitur dan fondasi teknis yang menjanjikan, sementara security hardening dan maintainability masih membutuhkan perhatian.
+
+8. Batasan Audit
+
+Pemeriksaan yang dilaporkan mencakup perbandingan dua arsip dan eksekusi unit test.
+
+Belum ada bukti:
+
+- Koneksi langsung ke WhatsApp.
+- Fuzz testing decoder.
+- Audit kriptografi formal.
+- Pengujian beban jangka panjang.
+- Verifikasi menyeluruh terhadap wheel distribusi.
+
+Dengan demikian, ini merupakan audit awal source code, bukan jaminan bahwa seluruh fitur berjalan atau gagal pada server nyata.
+
+Kesimpulan
+
+PyLeys menunjukkan implementasi protokol yang luas dan fondasi modular yang cukup baik.
+
+Langkah paling bernilai berikutnya bukan menambah banyak fitur, melainkan meningkatkan tiga aspek utama:
+
+1. Correctness: memastikan implementasi protokol berjalan sesuai spesifikasi dan kompatibel.
+2. Reliability: memastikan koneksi, event, session, dan sinkronisasi stabil.
+3. Security: melindungi credential, memvalidasi integritas media, dan menangani kesalahan dengan benar.
+
+Fokus pengembangan sebaiknya diarahkan pada perlindungan credential, validasi MAC media, penanganan exception, pengendalian antrean event, serta pengujian integrasi dan kompatibilitas protokol.
+
+---
+
+Dokumen evaluasi teknis PyLeys 0.1.0a2.

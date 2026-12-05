@@ -1,19 +1,31 @@
 from __future__ import annotations
 
+import inspect
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from pyleys import WAClient
 from pyleys.auth.creds import Contact
 from pyleys.auth.state import AuthenticationState
 from pyleys.auth.utils import init_auth_creds
+from pyleys.client import WAClient as ClientPackageAlias
 from pyleys.client import WhatsAppClient
 from pyleys.messages import WAMessageKey, extract_message_text
 from pyleys.socket import GroupMetadata, GroupParticipant
 from pyleys.store import ChatInfo, InMemoryStore
 from pyleys.utils import AsyncEventEmitter
 from pyleys.wabinary.types import BinaryNode
+
+
+def test_client_alias_and_auth_constructor_config_keyword() -> None:
+    assert WAClient is WhatsAppClient
+    assert ClientPackageAlias is WhatsAppClient
+    for method_name in ("from_auth_folder", "from_auth_file", "from_auth_database"):
+        signature = inspect.signature(getattr(WhatsAppClient, method_name))
+        assert "config" in signature.parameters
+        assert "socket" not in signature.parameters
 
 
 class EmptyKeyStore:
@@ -164,11 +176,11 @@ async def test_status_jid_list_is_required_and_forwarded() -> None:
     client._send_text_payload = send_text
 
     with pytest.raises(ValueError, match="status_jid_list"):
-        await client.send_message("status@broadcast", "Story")
+        await client.send_message("status@broadcast", {"text": "Story"})
 
     await client.send_message(
         "status@broadcast",
-        "Story",
+        {"text": "Story"},
         status_jid_list=["6281234567890@s.whatsapp.net"],
     )
     assert captured[0][1]["status_jid_list"] == ["6281234567890@s.whatsapp.net"]
@@ -183,9 +195,9 @@ async def test_download_status_media_unwraps_view_once_message(monkeypatch) -> N
 
     async def download(**kwargs):
         seen.update(kwargs)
-        return b"status-image"
+        yield b"status-image"
 
-    monkeypatch.setattr("pyleys.client.download_and_decrypt_media", download)
+    monkeypatch.setattr("pyleys.client.messages.download_and_decrypt_media_stream", download)
     msg = proto.Message()
     msg.viewOnceMessage.message.imageMessage.mediaKey = b"k" * 32
     msg.viewOnceMessage.message.imageMessage.directPath = "/status/media"
@@ -193,6 +205,26 @@ async def test_download_status_media_unwraps_view_once_message(monkeypatch) -> N
     assert await client.download_message_media(msg, validate=False) == b"status-image"
     assert seen["direct_path"] == "/status/media"
     assert seen["media_type"] == "image"
+
+
+@pytest.mark.asyncio
+async def test_download_message_media_stream_kwarg_returns_async_iterator(monkeypatch) -> None:
+    from pyleys.proto import WAProto_pb2 as proto
+
+    client = object.__new__(WhatsAppClient)
+
+    async def download(**_kwargs):
+        yield b"first-"
+        yield b"second"
+
+    monkeypatch.setattr("pyleys.client.messages.download_and_decrypt_media_stream", download)
+    msg = proto.Message()
+    msg.imageMessage.mediaKey = b"k" * 32
+    msg.imageMessage.directPath = "/media/image"
+
+    stream = await client.download_message_media(msg, validate=False, stream=True)
+
+    assert b"".join([chunk async for chunk in stream]) == b"first-second"
 
 
 def test_status_message_metadata_and_text_survive_wrapper() -> None:
@@ -330,7 +362,7 @@ async def test_send_event_invite_uses_server_event_id_and_field_122() -> None:
 
 
 @pytest.mark.asyncio
-async def test_send_sticker_audio_uploads_and_encodes_both_media_parts() -> None:
+async def test_send_sticker_with_audio_uploads_and_encodes_both_media_parts() -> None:
     from types import SimpleNamespace
 
     client = object.__new__(WhatsAppClient)
@@ -352,26 +384,20 @@ async def test_send_sticker_audio_uploads_and_encodes_both_media_parts() -> None
     with pytest.raises(ValueError, match="64 levels"):
         await client.send_message(
             "123@s.whatsapp.net",
-            {
-                "sticker_audio": {
-                    "sticker": b"webp",
-                    "audio": b"ogg",
-                    "seconds": 2,
-                    "waveform": b"bad",
-                }
-            },
+            {"sticker": b"webp", "audio": b"ogg", "seconds": 2, "waveform": b"bad"},
         )
     assert (
         await client.send_message(
             "123@s.whatsapp.net",
             {
-                "sticker_audio": {
-                    "sticker": b"RIFF....WEBPVP8 ",
-                    "audio": b"OggS test opus payload",
-                    "seconds": 2,
-                    "waveform": bytes(range(64)),
-                    "is_animated": True,
-                }
+                "sticker": b"RIFF....WEBPVP8 ",
+                "audio": b"OggS test opus payload",
+                "seconds": 2,
+                "waveform": bytes(range(64)),
+                "is_animated": True,
+                "is_lottie": True,
+                "accessibility_label": "test sticker",
+                "ai_creator": True,
             },
         )
         == "sent"
@@ -380,6 +406,9 @@ async def test_send_sticker_audio_uploads_and_encodes_both_media_parts() -> None
     assert all(item[2] == 30.0 for item in uploads)
     sticker = sent[0].stickerMessage
     assert sticker.isAnimated is True
+    assert sticker.isLottie is True
+    assert sticker.accessibilityLabel == "test sticker"
+    assert sticker.isAiSticker is True
     assert sticker.audioMessage.mimetype == "audio/ogg; codecs=opus"
     assert sticker.audioMessage.ptt is True
     assert sticker.audioMessage.seconds == 2
@@ -408,6 +437,88 @@ async def test_send_message_forwards_view_once_for_image_video_and_audio() -> No
         assert await client.send_message("123@g.us", {kind: b"media", "view_once": True}) == kind
 
     assert all(options["view_once"] is True for options in captured.values())
+
+
+@pytest.mark.asyncio
+async def test_send_message_requires_a_message_mapping() -> None:
+    client = object.__new__(WhatsAppClient)
+    with pytest.raises(TypeError, match="message mapping"):
+        await client.send_message("123@s.whatsapp.net", "hello")
+
+
+@pytest.mark.asyncio
+async def test_sticker_mapping_applies_pack_metadata_and_proto_fields() -> None:
+
+    client = object.__new__(WhatsAppClient)
+    captured = {}
+
+    async def send(_jid, data, **options):
+        captured["data"] = data
+        captured.update(options)
+        return "sent"
+
+    client._send_sticker_payload = send
+    vp8l = b"VP8L" + (5).to_bytes(4, "little") + b"\x2f\0\0\0\0\0"
+    body = b"WEBP" + vp8l
+    webp = b"RIFF" + len(body).to_bytes(4, "little") + body
+    assert (
+        await client.send_message(
+            "123@s.whatsapp.net",
+            {
+                "sticker": webp,
+                "audio": b"audio",
+                "creator": "PyLeys",
+                "name_pack": "Test pack",
+                "ai_creator": True,
+                "is_lottie": True,
+                "accessibility_label": "test sticker",
+            },
+        )
+        == "sent"
+    )
+
+    assert b"sticker-pack-publisher" in captured["data"]
+    assert captured["audio_data"] == b"audio"
+    assert captured["ai_creator"] is True
+    assert captured["is_lottie"] is True
+    assert captured["accessibility_label"] == "test sticker"
+
+
+@pytest.mark.asyncio
+async def test_relay_message_forwards_proto_and_relay_options() -> None:
+    from pyleys.proto import WAProto_pb2 as proto
+
+    client = object.__new__(WhatsAppClient)
+    captured = {}
+
+    async def send(_jid, message, **options):
+        captured["message"] = message
+        captured.update(options)
+        return "sent"
+
+    client._send_proto_message = send
+    message = proto.Message(conversation="raw proto")
+    assert await client.relay_message("123@s.whatsapp.net", message, fanout=False) == "sent"
+    assert captured["message"] is message
+    assert captured["fanout"] is False
+
+
+@pytest.mark.asyncio
+async def test_send_media_accepts_a_local_path_string(tmp_path) -> None:
+    client = object.__new__(WhatsAppClient)
+    source = tmp_path / "photo.png"
+    source.write_bytes(b"image bytes")
+    captured = {}
+
+    async def send(_jid, data, **options):
+        captured["data"] = data
+        captured.update(options)
+        return "sent"
+
+    client._send_image_payload = send
+    assert await client.send_message("123@s.whatsapp.net", {"image": str(source)}) == "sent"
+    assert captured["data"] == b"image bytes"
+    assert captured["mimetype"] == "image/png"
 
 
 @pytest.mark.asyncio
@@ -468,7 +579,7 @@ async def test_mention_all_resolves_group_participants() -> None:
         return "sent"
 
     client._send_text_payload = send_text
-    assert await client.send_message("123@g.us", "hello", mention_all=True) == "sent"
+    assert await client.send_message("123@g.us", {"text": "hello"}, mention_all=True) == "sent"
     assert captured == [("hello @6285194288295", ["second@lid"])]
 
 

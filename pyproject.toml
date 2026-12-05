@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyleys"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Async Python client for the WhatsApp Web protocol, inspired by Baileys."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,7 +33,7 @@ dependencies = [
 Homepage = "https://github.com/Elang-elang/PyLeys"
 Repository = "https://github.com/Elang-elang/PyLeys"
 Issues = "https://github.com/Elang-elang/PyLeys/issues"
-Changelog = "https://github.com/Elang-elang/PyLeys/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/Elang-elang/PyLeys/blob/master/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [

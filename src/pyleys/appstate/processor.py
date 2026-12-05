@@ -16,13 +16,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from google.protobuf.message import DecodeError
+
 from ..crypto.aes import aes_decrypt_cbc_pkcs7
+from ..exceptions import AppStateError
 from .keys import ExpandedAppStateKeys
 from .lthash import WAPATCH_INTEGRITY
-
-
-class AppStateError(Exception):
-    pass
 
 
 class KeyNotFound(AppStateError):
@@ -100,10 +99,8 @@ class HashState:
     def update_hash_from_records(self, records: list[Any]) -> None:
         added: list[bytes] = []
         for rec in records:
-            try:
-                blob = rec.value.blob if rec.value and rec.value.blob else None
-            except Exception:
-                blob = None
+            value = getattr(rec, "value", None)
+            blob = getattr(value, "blob", None) if value is not None else None
             if isinstance(blob, (bytes, bytearray, memoryview)) and len(blob) >= 32:
                 added.append(bytes(blob)[-32:])
         base = bytearray(self.hash)
@@ -234,13 +231,13 @@ def _decode_record(
 
     try:
         plaintext = aes_decrypt_cbc_pkcs7(ciphertext, key=keys.value_encryption, iv=iv)
-    except Exception as e:
+    except ValueError as e:
         raise DecryptionFailed(str(e)) from e
 
     action = proto.SyncActionData()
     try:
         action.ParseFromString(plaintext)
-    except Exception as e:
+    except DecodeError as e:
         raise DecodeFailed(str(e)) from e
 
     index_list: list[str] = []
@@ -256,8 +253,8 @@ def _decode_record(
             parsed = json.loads(idx_bytes.decode("utf-8"))
             if isinstance(parsed, list):
                 index_list = [str(x) for x in parsed]
-        except Exception:
-            index_list = []
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise DecodeFailed(f"invalid app-state index JSON: {exc}") from exc
 
     ind = getattr(record, "index", None)
     index_mac = getattr(ind, "blob", None) if ind is not None else None
@@ -340,8 +337,8 @@ def validate_patch_macs(
         ver = 0
         try:
             ver = int(getattr(getattr(patch, "version", None), "version", 0) or 0)
-        except Exception:
-            ver = 0
+        except (TypeError, ValueError) as exc:
+            raise AppStateError("invalid patch version") from exc
         computed_patch = generate_patch_mac(patch, name, keys.patch_mac, ver)
         if (not hmac.compare_digest(computed_patch, bytes(patch_mac))) and not has_missing_remove:
             raise PatchMACMismatch("patch MAC mismatch")
@@ -358,8 +355,8 @@ def process_snapshot(
     # version
     try:
         initial_state.version = int(getattr(getattr(snapshot, "version", None), "version", 0) or 0)
-    except Exception:
-        initial_state.version = 0
+    except (TypeError, ValueError) as exc:
+        raise AppStateError("invalid snapshot version") from exc
 
     # reset hash for snapshot processing
     initial_state.hash = b"\x00" * 128
@@ -414,8 +411,8 @@ def process_patch(
 
     try:
         state.version = int(getattr(getattr(patch, "version", None), "version", 0) or 0)
-    except Exception:
-        state.version = 0
+    except (TypeError, ValueError) as exc:
+        raise AppStateError("invalid patch version") from exc
 
     muts = list(getattr(patch, "mutations", []) or [])
 

@@ -9,6 +9,31 @@ All notable changes to PyLeys are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a3] - 2026-11-30
+
+### Changed
+
+- Auth constructors now use `config=` consistently, and client mixins import focused dependencies instead of the shared import bag.
+- Listener failures use hierarchical `error.*` events with typed `EventEmitterError` payloads; internal protocol-handler failures are reported before being re-raised.
+- Public event and handshake queues now have bounded delivery, drain on client shutdown, and expose queue depth. `flush()` is asynchronous to preserve backpressure.
+- Media downloads verify MACs by default, reject local/private URL targets, enforce a 256 MiB default limit, and use configurable timeouts.
+- WebSocket frames default to a configurable 64 MiB limit; auth storage uses restrictive permissions and atomic file updates.
+- App-state decoding now raises typed errors for invalid versions and index JSON instead of silently resetting or skipping them.
+- `SQLiteStore` reads remain memory-backed while writes run asynchronously in a worker thread; client factories load the initial cache off-loop.
+- Media requests pin the validated DNS address through the HTTP/TLS connection and expose `download_message_media_stream()` for chunked decrypted output.
+- Pairing-code requests now return `None` unless the auth state is both unregistered and missing a linked identity.
+- `download_message_media(..., stream=True)` now returns the typed media async iterator while preserving the default bytes result.
+- Client, Signal, and app-state exceptions now share the public `PyLeysError` hierarchy; `WAClient` is exported as a `WhatsAppClient` alias.
+- `send_message()` now follows Baileys' content mapping shape; text uses `{"text": ...}`.
+- Sticker audio is sent through the `sticker` content with optional sibling `audio` fields.
+- Split the high-level client into domain mixins under `pyleys.client`.
+
+### Added
+
+- `relay_message()` for sending a prepared WAProto `Message`.
+- Sticker pack EXIF fields (`creator`, `name_pack`, `pack_id`, and `emojis`) and
+  protobuf sticker flags for Lottie, accessibility labels, and AI-created stickers.
+
 ## [0.1.0a2] - 2026-11-29
 
 ### Fixed

@@ -3,7 +3,13 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from ..defaults import KEY_BUNDLE_TYPE
+from ..defaults import (
+    DEFAULT_CLIENT_DEVICE,
+    DEFAULT_CLIENT_OS_BUILD_NUMBER,
+    DEFAULT_CLIENT_OS_VERSION,
+    DEFAULT_DEVICE_PROPS_VERSION,
+    KEY_BUNDLE_TYPE,
+)
 from ..exceptions import HandshakeError
 from ..wabinary.jid import jid_decode
 
@@ -60,9 +66,9 @@ def build_login_payload(
         ),
         platform=proto.ClientPayload.UserAgent.Platform.WEB,
         releaseChannel=proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
-        osVersion="0.1",
-        device="Desktop",
-        osBuildNumber="0.1",
+        osVersion=DEFAULT_CLIENT_OS_VERSION,
+        device=DEFAULT_CLIENT_DEVICE,
+        osBuildNumber=DEFAULT_CLIENT_OS_BUILD_NUMBER,
         localeLanguageIso6391="en",
         mnc="000",
         mcc="000",
@@ -123,6 +129,11 @@ def build_registration_payload(
         platform_type = int(proto.DeviceProps.PlatformType.CHROME)
 
     # Keep this intentionally small; WhatsApp may add fields frequently.
+    props_version = proto.DeviceProps.AppVersion(
+        primary=DEFAULT_DEVICE_PROPS_VERSION[0],
+        secondary=DEFAULT_DEVICE_PROPS_VERSION[1],
+        tertiary=DEFAULT_DEVICE_PROPS_VERSION[2],
+    )
     device_props = proto.DeviceProps(
         os=browser[0],
         platformType=platform_type,
@@ -140,7 +151,7 @@ def build_registration_payload(
             supportMessageAssociation=True,
             supportGroupHistory=False,
         ),
-        version=proto.DeviceProps.AppVersion(primary=10, secondary=15, tertiary=7),
+        version=props_version,
     )
     device_props_bytes = device_props.SerializeToString()
 
@@ -150,9 +161,9 @@ def build_registration_payload(
         ),
         platform=proto.ClientPayload.UserAgent.Platform.WEB,
         releaseChannel=proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
-        osVersion="0.1",
-        device="Desktop",
-        osBuildNumber="0.1",
+        osVersion=DEFAULT_CLIENT_OS_VERSION,
+        device=DEFAULT_CLIENT_DEVICE,
+        osBuildNumber=DEFAULT_CLIENT_OS_BUILD_NUMBER,
         localeLanguageIso6391="en",
         mnc="000",
         mcc="000",

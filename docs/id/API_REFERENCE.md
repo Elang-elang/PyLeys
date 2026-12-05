@@ -97,7 +97,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(phone_number)` setelah `connect()` berhasil membuka socket, lalu masukkan kode pada WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon.
+Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(phone_number)` setelah `connect()` berhasil membuka socket, lalu masukkan kode pada WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon. Method mengembalikan `None` tanpa meminta kode jika auth state sudah terdaftar atau memiliki identitas tertaut (`creds.me`).
+
+`await client.safety_request_pairing_code(phone_number)` adalah entry point
+berpenjagaan yang setara: kode hanya dikembalikan jika auth state belum
+terdaftar dan belum memiliki identitas tertaut.
 
 ## Konfigurasi socket
 
@@ -110,6 +114,7 @@ Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(p
 | `browser` | `Browsers.mac_os()` | Tuple `(sistem_operasi, nama_browser)`. |
 | `country_code` | `"US"` | Kode negara client. |
 | `connect_timeout_s` | `20.0` | Batas waktu tahap koneksi/handshake. |
+| `max_size` | `67108864` | Ukuran maksimum frame WebSocket dalam byte; `None` menonaktifkan batas. |
 | `keep_alive_interval_s` | `30.0` | Interval keepalive protokol. |
 | `auto_reconnect` | `True` | Reconnect setelah koneksi tidak terduga tertutup. |
 | `reconnect_delay_s` | `1.0` | Jeda awal reconnect. |
@@ -127,6 +132,11 @@ Browsers.windows("Chrome")
 Browsers.android("Chrome")
 Browsers.appropriate("Chrome")
 ```
+
+Identitas Web desktop tersedia untuk Ubuntu/Linux, macOS, dan Windows. Identitas
+Android bersifat eksperimental tanpa jaminan kompatibilitas; PyLeys tidak
+menyediakan identitas aplikasi iOS. Ini adalah profil identitas client WebSocket,
+bukan daftar aplikasi WhatsApp native yang sudah diverifikasi.
 
 ## Autentikasi dan penyimpanan sesi
 
@@ -161,7 +171,7 @@ Untuk mengelola persistence sendiri, gunakan constructor class berikut. Semuanya
 
 ```python
 client, auth_state = await WhatsAppClient.from_auth_folder(
-    "./auth", socket=SocketConfig(), store_path="./cache.sqlite3"
+    "./auth", config=SocketConfig(), store_path="./cache.sqlite3"
 )
 client, auth_state = await WhatsAppClient.from_auth_file("./session.json")
 client, auth_state = await WhatsAppClient.from_auth_database("./session.sqlite3")
@@ -185,7 +195,9 @@ Signal keys ditulis melalui key store backend yang sama. Layout auth:
 | `SingleFileAuthState` | Kredensial dan key di satu JSON file. |
 | `SQLiteAuthState` | Kredensial dan key di tabel SQLite. |
 
-`auth_folder` menyimpan cache chat default di `pyleys.sqlite3` dalam folder auth. Untuk `auth_file`, cache default adalah `pyleys.sqlite3` di samping file auth. `auth_database` memakai database itu juga untuk cache chat, kecuali `store_path` diberikan.
+File dan database auth memakai permission filesystem yang ketat serta penggantian file atomik bila berlaku. Isinya tidak dienkripsi oleh PyLeys; lindungi folder dan backup. `auth_folder` menyimpan cache chat default di `pyleys.sqlite3` dalam folder auth. Untuk `auth_file`, cache default adalah `pyleys.sqlite3` di samping file auth. `auth_database` memakai database itu juga untuk cache chat, kecuali `store_path` diberikan.
+
+`SQLiteStore` menyajikan pembacaan dari memori. Method `upsert_chat()`, `upsert_contact()`, `add_message()`, dan `close()` bersifat async serta menjalankan operasi SQLite di worker thread. Factory client juga memuat cache awal di luar event loop.
 
 Semua layout auth berisi rahasia sesi. Lindungi dari commit, log, dan akses yang tidak perlu.
 
@@ -276,11 +288,22 @@ async for batch in messages:
 
 ### Buffering event
 
-`buffer()` menahan event state yang dapat digabungkan. `flush()` menutup satu tingkat buffer dan memasukkan batch ke dispatcher bila sudah siap. `process(handler)` menerima mapping consolidated event dan mengembalikan fungsi untuk melepas processor. `create_buffered_function(work)` membungkus async function sehingga event selama operasinya dikelompokkan.
+`buffer()` menahan event state yang dapat digabungkan. `await flush()` menutup satu tingkat buffer dan memasukkan batch ke dispatcher bila sudah siap. Pengiriman event publik memakai antrean FIFO terbatas (256 batch); listener lambat memberi backpressure agar penggunaan memori tidak terus bertambah. `client.event_queue_size` menampilkan jumlah antrean saat ini. `process(handler)` menerima mapping consolidated event dan mengembalikan fungsi untuk melepas processor. `create_buffered_function(work)` membungkus async function sehingga event selama operasinya dikelompokkan.
 
 Gunakan API ini hanya jika aplikasi perlu mengelompokkan perubahan state; listener `on()` cukup untuk kebanyakan bot.
 
-Listener yang melempar exception dilaporkan melalui `listener.error`. Event protokol tambahan seperti `node`, `node.outgoing`, `node.unhandled`, `presence`, `app_state.sync`, dan `stanza.<tag>` tersedia untuk kebutuhan observasi tingkat rendah.
+Kegagalan listener aplikasi dan processor dilaporkan sebagai `EventEmitterError` melalui `error` dan event bertingkat yang sesuai, lalu dispatch berlanjut. Kegagalan internal protocol handler dilaporkan dengan cara yang sama lalu dilempar ulang agar perilaku kegagalan pemrosesan protokol tetap terjaga. Contohnya, handler `messages.upsert` yang gagal mengirim event `error`, `error.messages`, dan `error.messages.upsert` dengan payload yang sama. Jika handler error ikut gagal, exception diteruskan ke exception handler event loop asyncio.
+
+```python
+from pyleys import EventEmitterError
+
+
+@client.on("error.messages.upsert")
+def on_message_handler_error(failure: EventEmitterError) -> None:
+    print(failure.listener, failure.value, failure.error)
+```
+
+Event protokol tambahan seperti `node`, `node.outgoing`, `node.unhandled`, `presence`, `app_state.sync`, dan `stanza.<tag>` tersedia untuk kebutuhan observasi tingkat rendah.
 
 ## Model pesan
 
@@ -319,10 +342,10 @@ mentahnya, gunakan `quoted_message.message`; `quoted_message.key` berisi
 `send_message()` adalah entry point publik tunggal untuk pengiriman pesan:
 
 ```python
-message_id = await client.send_message(jid, "Hello")
+message_id = await client.send_message(jid, {"text": "Hello"})
 ```
 
-Argumen `content` berupa string teks atau mapping yang berisi tepat satu tipe pesan. Media menerima `bytes`, bytes-like, atau `pathlib.Path`.
+Argumen `content` adalah mapping yang berisi tepat satu tipe pesan. Teks dikirim sebagai `{"text": ...}`; string biasa ditolak. Media menerima bytes-like, `pathlib.Path`, string path lokal, atau URL HTTP(S).
 
 | Isi mapping | Nilai | Opsi relevan |
 | --- | --- | --- |
@@ -332,8 +355,7 @@ Argumen `content` berupa string teks atau mapping yang berisi tepat satu tipe pe
 | `{"voice_note": ...}` | `bytes \| Path` | `mimetype`, `seconds`, `waveform`, `upload_timeout_s`, `mentions`, `mention_all`, `view_once`. |
 | `{"video": ...}` | `bytes \| Path` | `caption`, `mimetype`, `seconds`, dimensi, `gif_playback`, thumbnail, `mentions`, `mention_all`, `view_once`. |
 | `{"document": ...}` | `bytes \| Path` | `caption`, `mimetype`, `filename`, `title`, `page_count`, timeout. |
-| `{"sticker": ...}` | `bytes \| Path` | `mimetype`, dimensi, `is_animated`, thumbnail, timeout. |
-| `{"sticker_audio": {...}}` | mapping | `sticker` WebP, `audio` Ogg/Opus, durasi `seconds`, `waveform` 64 byte (level 0–100), dan metadata stiker opsional. |
+| `{"sticker": ...}` | `bytes \| Path` | `mimetype`, dimensi, `is_animated`, `is_lottie`, `accessibility_label`, `creator`, `name_pack`, `ai_creator`, `emojis`, `pack_id`, `audio` opsional, `seconds`, `waveform`, thumbnail, dan timeout. |
 | `{"location": {...}}` | mapping | `latitude`, `longitude`, `name`, `address`, `comment`. |
 | `{"contact": {...}}` | mapping | `display_name`, `vcard`. |
 | `{"contacts": [...]}` | daftar tuple | `[(display_name, vcard), ...]`, opsi `display_name`. |
@@ -354,6 +376,17 @@ Argumen `content` berupa string teks atau mapping yang berisi tepat satu tipe pe
 | `{"edit": {...}}` | mapping | `key: WAMessageKey`, `text`. |
 | `{"delete": ...}` | `WAMessageKey` | Target pesan yang akan dihapus. |
 | `{"pin": ...}` | `WAMessageKey` | Sematkan pesan dengan `type=1` dan `time` 86400 (24 jam), 604800 (7 hari), atau 2592000 (30 hari); `type=2` melepas sematan. |
+
+Untuk protobuf WAProto yang sudah dibentuk, gunakan `relay_message()`:
+
+```python
+from pyleys.proto import WAProto_pb2 as proto
+
+message = proto.Message(conversation="Protobuf yang sudah disiapkan")
+await client.relay_message(jid, message, wait_ack=True)
+```
+
+Field sticker `creator`, `name_pack`, `pack_id`, dan `emojis` ditulis ke data paket EXIF WebP. `is_lottie`, `accessibility_label`, dan `ai_creator` diisi pada field protobuf sticker.
 
 ### Message builder
 
@@ -397,15 +430,18 @@ await client.send_message(jid, {"audio": Path("note.ogg"), "ptt": True})
 await client.send_message(
     jid,
     {
-        "sticker_audio": {
-            "sticker": Path("sticker.webp"),
-            "audio": Path("sticker-audio.ogg"),  # Ogg/Opus
-            "seconds": 2,
-            "is_animated": True,
-        }
+        "sticker": Path("sticker.webp"),
+        "audio": Path("sticker-audio.ogg"),  # Ogg/Opus
+        "seconds": 2,
+        "is_animated": True,
+        "creator": "PyLeys",
+        "name_pack": "Demo pack",
+        "ai_creator": True,
     },
 )
-await client.send_message(jid, "Halo @6281234567890", mentions=["6281234567890@s.whatsapp.net"])
+await client.send_message(
+    jid, {"text": "Halo @6281234567890"}, mentions=["6281234567890@s.whatsapp.net"]
+)
 await client.send_message(jid, {"image": Path("photo.jpg"), "view_once": True})
 await client.send_message(jid, {"document": Path("report.pdf"), "filename": "report.pdf"})
 await client.send_message(jid, {"location": {"latitude": -6.2, "longitude": 106.8}})
@@ -608,14 +644,34 @@ Mengirim lebih dari satu tipe dalam satu mapping atau memberikan opsi yang tidak
 
 ## Mengunduh media
 
-`download_message_media(message, validate=True)` mengunduh dan mendekripsi `imageMessage`, `audioMessage`, `documentMessage`, `videoMessage`, dan `stickerMessage`, termasuk media di dalam wrapper view-once/ephemeral. Input dapat berupa `WAMessage.message` atau WAProto `WebMessageInfo`; hasilnya bytes plaintext.
+`download_message_media(message, validate=True, max_bytes=256 MiB, timeout_s=30, stream=False)` mengunduh dan mendekripsi `imageMessage`, `audioMessage`, `documentMessage`, `videoMessage`, dan `stickerMessage`, termasuk media di dalam wrapper view-once/ephemeral. Input dapat berupa `WAMessage.message` atau WAProto `WebMessageInfo`; hasil default-nya bytes plaintext. Atur `stream=True` untuk menerima `AsyncIterator[bytes]`.
 
 ```python
 plain_bytes = await client.download_message_media(message.message)
 Path("download.bin").write_bytes(plain_bytes)
 ```
 
-`validate=True` memeriksa hash file bila pesan menyediakannya. Media location dan contact tidak mempunyai payload file untuk diunduh.
+`validate=True` memeriksa MAC media terenkripsi dan hash file plaintext bila
+pesan menyediakannya. Unduhan dibatasi 256 MiB secara default; gunakan
+`max_bytes=None` untuk menonaktifkan batas. Hanya URL HTTP(S) yang mengarah ke
+alamat publik yang diterima, termasuk redirect. Setiap IP hasil resolusi dipatok
+untuk koneksinya, dan setiap redirect divalidasi kembali. `timeout_s` mengatur
+timeout request. Media location dan contact tidak mempunyai payload file untuk
+diunduh.
+
+Atur `stream=True` untuk mengonsumsi media per chunk. Respons terenkripsi
+di-stream ke temporary file, MAC diperiksa sebelum chunk hasil dekripsi
+diberikan, lalu plaintext didekripsi secara bertahap. Hash file diperiksa saat
+iterator habis dikonsumsi.
+
+```python
+with open("media.bin", "wb") as output:
+    stream = await client.download_message_media(message.message, stream=True)
+    async for chunk in stream:
+        output.write(chunk)
+```
+
+`download_message_media_stream()` tetap tersedia sebagai method streaming eksplisit.
 
 Jika URL media sudah kedaluwarsa, `update_media_message(message, timeout_s=60.0)` meminta perangkat utama mengunggah ulang media. Method ini menunggu `messages.media-update`, mendekripsi respons retry, memperbarui URL pada `WAMessage`, lalu mengirim `messages.update`. `messages.media-update` tetap bisa didengar langsung untuk menangani ciphertext dan error retry sendiri.
 
@@ -699,10 +755,10 @@ Newsletter/saluran memakai endpoint `w:mex` WhatsApp untuk metadata dan langgana
 | `get_order_details(order_id, token_base64)` | Mengambil detail pesanan sebagai `BinaryNode`. |
 | `delete_products(product_ids)` | Menghapus produk dan mengembalikan jumlah yang dihapus server. |
 
-Post teks atau media dikirim lewat API tunggal `send_message()` dengan JID saluran, misalnya `await client.send_message("123456789@newsletter", "Pengumuman")`. Newsletter mengirim envelope `plaintext`; pesan tidak memakai enkripsi Signal per-penerima seperti chat biasa.
+Post teks atau media dikirim lewat API tunggal `send_message()` dengan JID saluran, misalnya `await client.send_message("123456789@newsletter", {"text": "Pengumuman"})`. Newsletter mengirim envelope `plaintext`; pesan tidak memakai enkripsi Signal per-penerima seperti chat biasa.
 
 ```python
-await client.send_message("123456789@newsletter", "Pengumuman baru")
+await client.send_message("123456789@newsletter", {"text": "Pengumuman baru"})
 await client.send_message(
     "123456789@newsletter", {"image": Path("poster.jpg"), "caption": "Info lengkap"}
 )
@@ -731,6 +787,14 @@ Query `w:mex` memakai ID operasi yang dipakai Baileys saat ini. WhatsApp dapat m
 | `set_recording(jid, recording=True)` | Helper untuk recording; `False` mengirim paused. |
 | `fetch_privacy_settings()` | Mengambil pengaturan privasi keyed by kategori WhatsApp. |
 | `update_privacy_setting(name, value)` | Mengubah kategori `messages`, `calladd`, `last`, `online`, `profile`, `status`, `readreceipts`, atau `groupadd`. |
+| `update_messages_privacy(value)` | Mengubah kategori privasi `messages`. |
+| `update_call_privacy(value)` | Mengubah kategori privasi `calladd`. |
+| `update_last_seen_privacy(value)` | Mengubah kategori privasi `last`. |
+| `update_online_privacy(value)` | Mengubah kategori privasi `online`. |
+| `update_profile_picture_privacy(value)` | Mengubah kategori privasi `profile`. |
+| `update_status_privacy(value)` | Mengubah kategori privasi `status`. |
+| `update_read_receipts_privacy(value)` | Mengubah kategori privasi `readreceipts`. |
+| `update_groups_add_privacy(value)` | Mengubah kategori privasi `groupadd`. |
 | `fetch_blocklist()` / `update_block_status(jid, action)` | Membaca daftar blokir, atau memblokir/membuka blokir kontak yang pemetaan PN/LID-nya sudah dikenal. |
 | `update_default_disappearing_mode(duration_s)` | Mengatur durasi default pesan menghilang; `0` menonaktifkannya. |
 
@@ -768,12 +832,13 @@ Tipe utama yang diekspor dari `pyleys`:
 | Tipe | Keterangan |
 | --- | --- |
 | `WhatsAppClient` | Client tingkat tinggi untuk event, pesan, grup, profil, dan sync. |
+| `WAClient` | Alias untuk `WhatsAppClient`. |
 | `SocketConfig`, `ClientConfig` | Konfigurasi socket dan client. |
 | `BrowserIdentity`, `Browsers` | Identitas browser/platform. |
 | `MessageContent`, `SendOptions` | TypedDict payload `send_message()` dan opsi. |
 | `ButtonsSpec`, `CarouselSpec`, `ListSpec`, `NativeFlowSpec`, `TemplateButtonsSpec`, `RichHtmlSpec`, `RichResponseSpec` | Bentuk payload untuk pesan interaktif dan Rich Response. |
 | `MessageUpsert`, `WAMessage`, `WAMessageKey` | Model pesan dan identitasnya. |
-| `DecryptedMessage`, `EventHandler` | Payload dan typing event. |
+| `DecryptedMessage`, `EventHandler`, `EventEmitterError` | Payload event, typing handler, dan data kegagalan listener. |
 | `ConnectionUpdate` | Perubahan koneksi/pairing. |
 | `GroupMetadata`, `GroupParticipant` | Metadata grup. |
 | `CommunityMetadata`, `CommunityGroups`, `CommunityGroup`, `CommunityParticipant` | Metadata komunitas. |
@@ -808,15 +873,15 @@ Kredensial dan helper auth tingkat lebih rendah berada di modul `pyleys.auth`; p
 
 | Kelompok | Method publik |
 | --- | --- |
-| Koneksi | `connect()`, `request_pairing_code(phone_number) -> str`, `disconnect()` |
+| Koneksi | `connect()`, `request_pairing_code(phone_number) -> str | None`, `safety_request_pairing_code(phone_number) -> str | None`, `disconnect()` |
 | Event | `on(event, listener)`, `once(event, listener)`, `off(event, listener)`, `remove_all_listeners(event=None)`, `wait_for(event, *, predicate=None, timeout_s=None)`, `iter_messages()` |
-| Buffer event | `buffer()`, `flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
+| Buffer event | `buffer()`, `await flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
 | Kontak dan grup | `get_contact(jid)`, `get_display_name(jid)`, `resolve_group_name(jid)` |
 | Operasi grup | `create_group(subject, participants)`, `fetch_all_groups()`, `group_join_requests(jid)`, `update_group_join_requests(jid, participants, action)`, `leave_group(jid)`, `update_group_subject(jid, subject)`, `update_group_participants(jid, participants, action)`, `group_invite_code(jid)`, `revoke_group_invite(jid)`, `accept_group_invite(code)` |
 | Operasi komunitas | `community_metadata(jid)`, `fetch_all_communities()`, `create_community(subject, description="")`, `create_community_group(subject, participants, community_jid)`, `leave_community(jid)`, `update_community_subject(jid, subject)`, `update_community_description(jid, description)`, `link_community_group(group_jid, community_jid)`, `unlink_community_group(group_jid, community_jid)`, `fetch_community_groups(jid)`, `update_community_participants(jid, participants, action)`, `community_invite_code(jid)`, `revoke_community_invite(jid)`, `accept_community_invite(code)`, `community_invite_info(code)` |
 | Newsletter dan business | `newsletter_create(name, description=None)`, `newsletter_metadata(key, lookup_type="jid")`, `newsletter_follow(jid)`, `newsletter_unfollow(jid)`, `newsletter_mute(jid)`, `newsletter_unmute(jid)`, `newsletter_update(jid, **updates)`, `newsletter_update_picture(jid, image)`, `newsletter_remove_picture(jid)`, `newsletter_fetch_messages(jid, ...)`, `subscribe_newsletter_updates(jid)`, `newsletter_react_message(jid, server_id, reaction=None)`, `get_business_profile(jid)`, `update_business_profile(...)`, `get_catalog(jid, ...)`, `get_collections(jid, ...)`, `get_order_details(order_id, token_base64)`, `delete_products(product_ids)` |
-| Pesan dan media | `send_message(jid, content, **send_options) -> str`, `download_message_media(msg, *, validate=True) -> bytes`, `update_media_message(message, *, timeout_s=60.0) -> WAMessage` |
-| Profil dan receipt | `profile_picture_url(jid, *, picture_type="preview", timeout_s=20.0, update_store=True)`, `fetch_status(*jids, timeout_s=20.0, update_store=True)`, `set_status(status, *, timeout_s=20.0)`, `send_receipt(jid, message_id, *, participant=None, receipt_type="read")`, `read_messages(messages)`, `fetch_privacy_settings()`, `update_privacy_setting(name, value)`, `fetch_blocklist()`, `update_block_status(jid, action)`, `update_default_disappearing_mode(duration_s)` |
+| Pesan dan media | `send_message(jid, content, **send_options) -> str`, `download_message_media(msg, *, stream=False) -> bytes | AsyncIterator[bytes]`, `download_message_media_stream(msg, ...) -> AsyncIterator[bytes]`, `update_media_message(message, *, timeout_s=60.0) -> WAMessage` |
+| Profil dan receipt | `profile_picture_url(jid, *, picture_type="preview", timeout_s=20.0, update_store=True)`, `fetch_status(*jids, timeout_s=20.0, update_store=True)`, `set_status(status, *, timeout_s=20.0)`, `send_receipt(jid, message_id, *, participant=None, receipt_type="read")`, `read_messages(messages)`, `fetch_privacy_settings()`, `update_privacy_setting(name, value)`, `update_messages_privacy(value)`, `update_call_privacy(value)`, `update_last_seen_privacy(value)`, `update_online_privacy(value)`, `update_profile_picture_privacy(value)`, `update_status_privacy(value)`, `update_read_receipts_privacy(value)`, `update_groups_add_privacy(value)`, `fetch_blocklist()`, `update_block_status(jid, action)`, `update_default_disappearing_mode(duration_s)` |
 | Presence | `set_presence(available=True)`, `send_chatstate(jid, state)`, `set_typing(jid, typing=True)`, `set_recording(jid, recording=True)` |
 | Pengaturan chat | `archive_chat(jid, archived=True, *, messages=None)`, `mute_chat(jid, mute_until_ms=0)`, `pin_chat(jid, pinned=True)`, `star_message(jid, message_id, *, from_me, starred=True)`, `mark_chat_read(jid, messages, *, read=True)`, `clear_chat(jid, messages)`, `delete_chat(jid, messages)`, `delete_message_for_me(message, *, delete_media=False)`, `update_disable_link_previews_privacy(disabled)`, `add_or_edit_quick_reply(shortcut, message, *, timestamp=None)`, `remove_quick_reply(timestamp)`, `update_label(...)`, `set_chat_label(jid, label_id, labeled=True)`, `set_message_label(jid, message_id, label_id, labeled=True)` |
 | Sinkronisasi | `request_full_history_sync()`, `request_chat_history(chat_jid, *, count=50)`, `resync_app_state(*, collections=None, validate_macs=True, fallback_on_mac_mismatch=True, timeout_s=60.0, max_attempts=6)` |
@@ -831,12 +896,13 @@ Exception spesifik berada di `pyleys.exceptions`:
 | Exception | Makna |
 | --- | --- |
 | `PyLeysError` | Base error. |
-| `TransportError` | WebSocket atau transport failure. |
-| `HandshakeError` | Noise/login handshake failure. |
-| `DecodeError`, `EncodeError` | Binary-node decode/encode failure. |
+| `ConnectionError` | Base error koneksi dan transport. |
+| `TransportError`, `HandshakeError` | Kegagalan WebSocket transport atau handshake Noise/login. |
+| `ProtocolError`, `DecodeError`, `EncodeError` | Kegagalan protokol dan decode/encode binary node. |
 | `AuthError` | Load/save autentikasi. |
-| `SendRejectedError` | Server menolak pesan; `code` dan `ack_attrs` tersedia. |
-| `MediaUploadError`, `MediaDownloadError`, `MediaRetryError` | Upload, download/dekripsi, atau permintaan ulang media gagal. |
+| `MessageError`, `SendRejectedError` | Kegagalan pesan; penolakan server menyediakan `code` dan `ack_attrs`. |
+| `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError` | Kegagalan upload, download/dekripsi, atau retry media. |
+| `SignalError`, `AppStateError` | Kegagalan pemrosesan Signal atau app-state; keduanya mewarisi `PyLeysError`. |
 
 Validasi payload juga dapat mengangkat `TypeError` atau `ValueError` sebelum request dikirim.
 

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from .browsers import BrowserIdentity, Browsers
 from .constants import (
+    DEFAULT_CLIENT_DEVICE,
+    DEFAULT_CLIENT_OS_BUILD_NUMBER,
+    DEFAULT_CLIENT_OS_VERSION,
+    DEFAULT_DEVICE_PROPS_VERSION,
     DEFAULT_ORIGIN,
     DEFAULT_WS_URL,
     DICT_VERSION,
@@ -21,6 +25,10 @@ from .constants import (
 )
 
 __all__ = [
+    "DEFAULT_CLIENT_DEVICE",
+    "DEFAULT_CLIENT_OS_BUILD_NUMBER",
+    "DEFAULT_CLIENT_OS_VERSION",
+    "DEFAULT_DEVICE_PROPS_VERSION",
     "DEFAULT_ORIGIN",
     "DEFAULT_WS_URL",
     "DICT_VERSION",

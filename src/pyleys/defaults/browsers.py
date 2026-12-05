@@ -25,6 +25,7 @@ class Browsers:
 
     @staticmethod
     def android(browser: str = "Chrome") -> BrowserIdentity:
+        """Build an experimental Android identity; WhatsApp compatibility is not guaranteed."""
         return "Android", browser
 
     @staticmethod

@@ -12,6 +12,7 @@ If a probe fails, functions return `None` rather than raising.
 
 from __future__ import annotations
 
+import json
 from typing import Final
 
 _OPUS_SAMPLE_RATE_HZ: Final[int] = 48_000
@@ -188,3 +189,104 @@ def probe_webp_size(data: bytes) -> tuple[int, int] | None:
         return None
     except Exception:
         return None
+
+
+def add_sticker_metadata(data: bytes, metadata: dict[str, object]) -> bytes:
+    """Add WhatsApp sticker-pack fields to a WebP EXIF chunk."""
+    raw = bytes(data)
+    if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+        raise ValueError("sticker metadata requires a RIFF WebP image")
+    if int.from_bytes(raw[4:8], "little") != len(raw) - 8:
+        raise ValueError("invalid WebP RIFF length")
+
+    chunks: list[tuple[bytes, bytes]] = []
+    offset = 12
+    while offset < len(raw):
+        if offset + 8 > len(raw):
+            raise ValueError("truncated WebP chunk header")
+        kind = raw[offset : offset + 4]
+        size = int.from_bytes(raw[offset + 4 : offset + 8], "little")
+        start = offset + 8
+        end = start + size
+        padded_end = end + (size & 1)
+        if padded_end > len(raw):
+            raise ValueError("truncated WebP chunk data")
+        chunks.append((kind, raw[start:end]))
+        offset = padded_end
+
+    existing_exif = next((payload for kind, payload in chunks if kind == b"EXIF"), None)
+    tags: dict[str, object] = {}
+    if existing_exif is not None:
+        header = bytes.fromhex("49492a00080000000100415707000000000016000000")
+        if existing_exif[:14] != header[:14] or existing_exif[18:22] != header[18:22]:
+            raise ValueError("cannot merge unsupported WebP EXIF metadata")
+        try:
+            decoded = json.loads(existing_exif[len(header) :])
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("invalid WhatsApp sticker EXIF metadata") from exc
+        if not isinstance(decoded, dict):
+            raise ValueError("WhatsApp sticker EXIF metadata must be a JSON object")
+        tags.update(decoded)
+
+    field_map = {
+        "pack_id": "sticker-pack-id",
+        "name_pack": "sticker-pack-name",
+        "creator": "sticker-pack-publisher",
+        "emojis": "emojis",
+    }
+    for field, tag in field_map.items():
+        if field in metadata:
+            value = metadata[field]
+            if field == "emojis":
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    raise TypeError("sticker emojis must be a list of strings")
+            elif not isinstance(value, str):
+                raise TypeError(f"sticker {field} must be a string")
+            tags[tag] = value
+    payload = json.dumps(tags, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    exif_header = bytearray.fromhex("49492a00080000000100415707000000000016000000")
+    exif_header[14:18] = len(payload).to_bytes(4, "little")
+    exif = bytes(exif_header) + payload
+
+    vp8x_index = next((i for i, (kind, _) in enumerate(chunks) if kind == b"VP8X"), None)
+    if vp8x_index is None:
+        size = probe_webp_size(raw)
+        if size is None:
+            raise ValueError("sticker metadata requires a WebP image with readable dimensions")
+        width, height = size
+        flags = 0x08
+        kinds = {kind for kind, _ in chunks}
+        if b"ANIM" in kinds or b"ANMF" in kinds:
+            flags |= 0x02
+        if b"ALPH" in kinds:
+            flags |= 0x10
+        if b"ICCP" in kinds:
+            flags |= 0x20
+        if b"XMP " in kinds:
+            flags |= 0x04
+        vp8x = (
+            bytes([flags, 0, 0, 0])
+            + (width - 1).to_bytes(3, "little")
+            + (height - 1).to_bytes(3, "little")
+        )
+        chunks.insert(0, (b"VP8X", vp8x))
+    else:
+        kind, payload = chunks[vp8x_index]
+        if len(payload) != 10:
+            raise ValueError("invalid WebP VP8X chunk")
+        chunks[vp8x_index] = (kind, bytes([payload[0] | 0x08]) + payload[1:])
+
+    exif_index = next((i for i, (kind, _) in enumerate(chunks) if kind == b"EXIF"), None)
+    if exif_index is None:
+        chunks.append((b"EXIF", exif))
+    else:
+        chunks[exif_index] = (b"EXIF", exif)
+
+    body = bytearray(b"WEBP")
+    for kind, payload in chunks:
+        body.extend(kind)
+        body.extend(len(payload).to_bytes(4, "little"))
+        body.extend(payload)
+        if len(payload) & 1:
+            body.append(0)
+    return b"RIFF" + len(body).to_bytes(4, "little") + bytes(body)

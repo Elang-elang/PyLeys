@@ -3,6 +3,10 @@ from __future__ import annotations
 DEFAULT_ORIGIN = "https://web.whatsapp.com"
 DEFAULT_WS_URL = "wss://web.whatsapp.com/ws/chat"
 STATUS_JID = "status@broadcast"
+DEFAULT_CLIENT_DEVICE = "Desktop"
+DEFAULT_CLIENT_OS_VERSION = "0.1"
+DEFAULT_CLIENT_OS_BUILD_NUMBER = "0.1"
+DEFAULT_DEVICE_PROPS_VERSION = (10, 15, 7)
 
 NOISE_MODE = b"Noise_XX_25519_AESGCM_SHA256\0\0\0\0"
 DICT_VERSION = 3

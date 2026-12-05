@@ -28,6 +28,9 @@ async def main() -> None:
 
     await client.connect()
     code = await client.request_pairing_code(phone_number)
+    if code is None:
+        print("This auth state is already linked; no pairing code was requested.")
+        return
     print("Enter this code in WhatsApp -> Settings -> Linked devices -> Link with phone number:")
     print(code)
     print("Waiting for pairing to finish. Keep this process running.")

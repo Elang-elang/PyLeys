@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -17,6 +18,7 @@ from google.protobuf.message import Message as ProtoMessage
 
 from ..exceptions import MediaRetryError
 from ..messages import QuotedMessage, WAMessage, WAMessageKey
+from ..wabinary.types import BinaryNode
 
 if TYPE_CHECKING:
     from ..proto.WAProto_pb2 import Message as WAProtoMessage
@@ -25,6 +27,7 @@ else:
 
 EventPayload = TypeVar("EventPayload", contravariant=True)
 EventHandler = Callable[[EventPayload], Awaitable[None] | None]
+MediaInput = bytes | bytearray | memoryview | Path | str
 
 EventName = Literal[
     "connection.update",
@@ -61,7 +64,44 @@ EventName = Literal[
     "message-capping.update",
     "chats.lock",
     "settings.update",
+    "error",
+    "error.process",
+    "error.messages",
+    "error.messages.upsert",
+    "error.messages.update",
+    "error.messages.delete",
+    "error.messages.reaction",
+    "error.messages.media-update",
+    "error.groups",
+    "error.groups.update",
+    "error.groups.upsert",
+    "error.group-participants",
+    "error.group-participants.update",
+    "error.call",
+    "error.blocklist",
+    "error.blocklist.update",
+    "error.contacts",
+    "error.contacts.update",
+    "error.chats",
+    "error.chats.update",
+    "error.messaging-history",
+    "error.messaging-history.set",
+    "error.newsletter",
+    "error.newsletter.reaction",
+    "error.connection",
+    "error.connection.update",
+    "error.creds",
+    "error.creds.update",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class EventEmitterError:
+    """An exception raised while handling or processing an emitted event."""
+
+    listener: str
+    value: object
+    error: Exception
 
 
 class DecryptedMessage(TypedDict):
@@ -125,6 +165,18 @@ class SendOptions(TypedDict, total=False):
     status_jid_list: list[str]
 
 
+class RelayOptions(TypedDict, total=False):
+    quoted: WAMessage | QuotedMessage | WAMessageKey
+    fanout: bool
+    include_phash: bool
+    wait_ack: bool
+    timeout_s: float
+    mentions: list[str]
+    view_once: bool
+    status_jid_list: list[str]
+    additional_nodes: list[BinaryNode]
+
+
 class SendPayloadOptions(SendOptions, total=False):
     pass
 
@@ -134,41 +186,42 @@ class TextContent(SendPayloadOptions):
 
 
 class ImageContent(SendPayloadOptions):
-    image: Required[bytes | Path]
+    image: Required[MediaInput]
 
 
 class AudioContent(SendPayloadOptions):
-    audio: Required[bytes | Path]
+    audio: Required[MediaInput]
 
 
 class VoiceNoteContent(SendPayloadOptions):
-    voice_note: Required[bytes | Path]
+    voice_note: Required[MediaInput]
 
 
 class VideoContent(SendPayloadOptions):
-    video: Required[bytes | Path]
+    video: Required[MediaInput]
 
 
 class DocumentContent(SendPayloadOptions):
-    document: Required[bytes | Path]
+    document: Required[MediaInput]
 
 
 class StickerContent(SendPayloadOptions):
-    sticker: Required[bytes | Path]
-
-
-class StickerAudioSpec(TypedDict):
-    sticker: bytes | Path
-    audio: bytes | Path
-    seconds: int
-    waveform: Required[bytes]
+    sticker: Required[MediaInput]
+    mimetype: NotRequired[str]
     is_animated: NotRequired[bool]
+    is_lottie: NotRequired[bool]
+    accessibility_label: NotRequired[str]
+    creator: NotRequired[str]
+    name_pack: NotRequired[str]
+    ai_creator: NotRequired[bool]
+    emojis: NotRequired[list[str]]
+    pack_id: NotRequired[str]
+    audio: NotRequired[MediaInput]
+    seconds: NotRequired[int]
+    waveform: NotRequired[bytes]
     width: NotRequired[int]
     height: NotRequired[int]
-
-
-class StickerAudioContent(SendPayloadOptions):
-    sticker_audio: Required[StickerAudioSpec]
+    png_thumbnail: NotRequired[bytes]
 
 
 class LocationContent(SendPayloadOptions):
@@ -397,6 +450,62 @@ class RawMessageContent(SendPayloadOptions):
     raw_message: Required[WAProtoMessage]
 
 
+class AlbumSpec(TypedDict):
+    expected_image_count: NotRequired[int]
+    expected_video_count: NotRequired[int]
+
+
+class AlbumContent(SendPayloadOptions):
+    album: Required[AlbumSpec]
+
+
+class ForwardContent(SendPayloadOptions):
+    forward: Required[WAMessage]
+
+
+class GroupInviteSpec(TypedDict):
+    invite_code: str
+    invite_expiration: int
+    text: str
+    jid: str
+    subject: str
+
+
+class GroupInviteContent(SendPayloadOptions):
+    group_invite: Required[GroupInviteSpec]
+
+
+class ButtonReplySpec(TypedDict):
+    display_text: str
+    id: str
+    index: int
+
+
+class ButtonReplyContent(SendPayloadOptions):
+    button_reply: Required[ButtonReplySpec]
+    type: Required[Literal["template", "plain"]]
+
+
+class ListReplyContent(SendPayloadOptions):
+    list_reply: Required[dict[str, object]]
+
+
+class SharePhoneNumberContent(SendPayloadOptions):
+    share_phone_number: Required[bool]
+
+
+class RequestPhoneNumberContent(SendPayloadOptions):
+    request_phone_number: Required[bool]
+
+
+class LimitSharingContent(SendPayloadOptions):
+    limit_sharing: Required[bool]
+
+
+class DisappearingMessagesContent(SendPayloadOptions):
+    disappearing_messages_in_chat: Required[bool | int]
+
+
 MessageContent = (
     TextContent
     | ImageContent
@@ -405,7 +514,15 @@ MessageContent = (
     | VideoContent
     | DocumentContent
     | StickerContent
-    | StickerAudioContent
+    | AlbumContent
+    | ForwardContent
+    | GroupInviteContent
+    | ButtonReplyContent
+    | ListReplyContent
+    | SharePhoneNumberContent
+    | RequestPhoneNumberContent
+    | LimitSharingContent
+    | DisappearingMessagesContent
     | LocationContent
     | ContactContent
     | ContactsContent

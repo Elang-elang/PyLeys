@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,14 +178,16 @@ class SQLiteStore(InMemoryStore):
         super().__init__()
         self.path = Path(path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._db_lock = asyncio.Lock()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._create_schema()
         self._load()
 
-    def close(self) -> None:
-        self._conn.close()
+    async def close(self) -> None:
+        async with self._db_lock:
+            await asyncio.to_thread(self._conn.close)
 
     def _create_schema(self) -> None:
         with self._conn:
@@ -246,9 +249,19 @@ class SQLiteStore(InMemoryStore):
                 )
             )
 
-    def upsert_chat(self, chat: ChatInfo) -> None:
-        super().upsert_chat(chat)
-        stored = self._chats[chat.jid]
+    async def upsert_chat(self, chat: ChatInfo) -> None:
+        async with self._db_lock:
+            existing = self._chats.get(chat.jid)
+            stored = ChatInfo(
+                jid=chat.jid,
+                name=chat.name or (existing.name if existing else None),
+                pn_jid=chat.pn_jid or (existing.pn_jid if existing else None),
+                lid_jid=chat.lid_jid or (existing.lid_jid if existing else None),
+            )
+            await asyncio.to_thread(self._upsert_chat, stored)
+            super().upsert_chat(chat)
+
+    def _upsert_chat(self, chat: ChatInfo) -> None:
         with self._conn:
             self._conn.execute(
                 """
@@ -258,12 +271,29 @@ class SQLiteStore(InMemoryStore):
                     pn_jid = COALESCE(excluded.pn_jid, chats.pn_jid),
                     lid_jid = COALESCE(excluded.lid_jid, chats.lid_jid)
                 """,
-                (stored.jid, stored.name, stored.pn_jid, stored.lid_jid),
+                (chat.jid, chat.name, chat.pn_jid, chat.lid_jid),
             )
 
-    def upsert_contact(self, contact: ContactInfo) -> None:
-        super().upsert_contact(contact)
-        stored = self._contacts[contact.jid]
+    async def upsert_contact(self, contact: ContactInfo) -> None:
+        async with self._db_lock:
+            existing = self._contacts.get(contact.jid)
+            stored = ContactInfo(
+                jid=contact.jid,
+                name=contact.name or (existing.name if existing else None),
+                notify=contact.notify or (existing.notify if existing else None),
+                verified_name=contact.verified_name
+                or (existing.verified_name if existing else None),
+                pn_jid=contact.pn_jid or (existing.pn_jid if existing else None),
+                lid_jid=contact.lid_jid or (existing.lid_jid if existing else None),
+                img_url=contact.img_url or (existing.img_url if existing else None),
+                status=contact.status
+                if contact.status is not None
+                else (existing.status if existing else None),
+            )
+            await asyncio.to_thread(self._upsert_contact, stored)
+            super().upsert_contact(contact)
+
+    def _upsert_contact(self, contact: ContactInfo) -> None:
         with self._conn:
             self._conn.execute(
                 """
@@ -277,22 +307,26 @@ class SQLiteStore(InMemoryStore):
                     pn_jid = COALESCE(excluded.pn_jid, contacts.pn_jid),
                     lid_jid = COALESCE(excluded.lid_jid, contacts.lid_jid),
                     img_url = COALESCE(excluded.img_url, contacts.img_url),
-                    status = excluded.status
+                    status = COALESCE(excluded.status, contacts.status)
                 """,
                 (
-                    stored.jid,
-                    stored.name,
-                    stored.notify,
-                    stored.verified_name,
-                    stored.pn_jid,
-                    stored.lid_jid,
-                    stored.img_url,
-                    stored.status,
+                    contact.jid,
+                    contact.name,
+                    contact.notify,
+                    contact.verified_name,
+                    contact.pn_jid,
+                    contact.lid_jid,
+                    contact.img_url,
+                    contact.status,
                 ),
             )
 
-    def add_message(self, msg: MessageInfo) -> None:
-        super().add_message(msg)
+    async def add_message(self, msg: MessageInfo) -> None:
+        async with self._db_lock:
+            await asyncio.to_thread(self._add_message, msg)
+            super().add_message(msg)
+
+    def _add_message(self, msg: MessageInfo) -> None:
         with self._conn:
             self._conn.execute(
                 """

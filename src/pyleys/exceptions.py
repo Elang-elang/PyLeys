@@ -5,19 +5,27 @@ class PyLeysError(Exception):
     """Base error for the pyleys library."""
 
 
-class TransportError(PyLeysError):
+class ConnectionError(PyLeysError):
+    """Failure while establishing or maintaining the WhatsApp connection."""
+
+
+class TransportError(ConnectionError):
     """WebSocket transport-level failure."""
 
 
-class HandshakeError(PyLeysError):
+class HandshakeError(ConnectionError):
     """Noise/WA handshake failure."""
 
 
-class DecodeError(PyLeysError):
+class ProtocolError(PyLeysError):
+    """Malformed or unsupported protocol data."""
+
+
+class DecodeError(ProtocolError):
     """Binary node decoding failure."""
 
 
-class EncodeError(PyLeysError):
+class EncodeError(ProtocolError):
     """Binary node encoding failure."""
 
 
@@ -25,7 +33,23 @@ class AuthError(PyLeysError):
     """Authentication / credential store failure."""
 
 
-class SendRejectedError(PyLeysError):
+class SignalError(PyLeysError):
+    """Signal protocol failure (E2E)."""
+
+
+class SignalMacError(SignalError):
+    """Signal message MAC verification failure."""
+
+
+class AppStateError(PyLeysError):
+    """App-state synchronization or validation failure."""
+
+
+class MessageError(PyLeysError):
+    """Message construction, submission, or delivery failure."""
+
+
+class SendRejectedError(MessageError):
     """
     The server rejected a sent message.
 
@@ -38,15 +62,19 @@ class SendRejectedError(PyLeysError):
         self.ack_attrs = ack_attrs or {}
 
 
-class MediaUploadError(PyLeysError):
+class MediaError(MessageError):
+    """Media transfer failure."""
+
+
+class MediaUploadError(MediaError):
     """Media upload to WhatsApp MMG failed."""
 
 
-class MediaDownloadError(PyLeysError):
+class MediaDownloadError(MediaError):
     """Media download/decryption failed."""
 
 
-class MediaRetryError(PyLeysError):
+class MediaRetryError(MediaError):
     """WhatsApp could not re-upload the requested media."""
 
     def __init__(self, message: str, *, status_code: int = 500, data: object | None = None) -> None:

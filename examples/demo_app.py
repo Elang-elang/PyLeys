@@ -289,7 +289,7 @@ async def main() -> None:
                 jid = parts[1]
                 text = parts[2]
                 try:
-                    mid = await client.send_message(jid, text, wait_ack=True)
+                    mid = await client.send_message(jid, {"text": text}, wait_ack=True)
                     print("sent:", mid)
                 except SendRejectedError as e:
                     print(f"rejected: error={e.code} ack={e.ack_attrs}")

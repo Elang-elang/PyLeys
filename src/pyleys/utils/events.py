@@ -7,10 +7,20 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, ParamSpec, TypeVar
 
+from ..types import EventEmitterError
+
 Listener = Callable[..., Awaitable[None] | None]
 EventBatch = dict[str, Any]
 P = ParamSpec("P")
 R = TypeVar("R")
+_MAX_EVENT_QUEUE_SIZE = 256
+
+
+class _Stop:
+    pass
+
+
+_STOP = _Stop()
 
 _BUFFERABLE_EVENTS = {
     "messaging-history.set",
@@ -37,10 +47,12 @@ class AsyncEventEmitter:
         self._waiters: dict[str, list[tuple[Callable[..., bool] | None, asyncio.Future[Any]]]] = (
             defaultdict(list)
         )
-        self._queue: asyncio.Queue[tuple[str, tuple[Any, ...], dict[str, Any]] | EventBatch] = (
-            asyncio.Queue()
-        )
+        self._queue: asyncio.Queue[
+            tuple[str, tuple[Any, ...], dict[str, Any]] | EventBatch | _Stop
+        ] = asyncio.Queue(maxsize=_MAX_EVENT_QUEUE_SIZE)
         self._dispatch_task: asyncio.Task[None] | None = None
+        self._close_task: asyncio.Task[None] | None = None
+        self._closing = False
         self._processors: list[Callable[[EventBatch], Awaitable[None] | None]] = []
         self._buffer_depth = 0
         self._buffered: dict[str, list[Any]] = defaultdict(list)
@@ -128,7 +140,7 @@ class AsyncEventEmitter:
     def buffer(self) -> None:
         self._buffer_depth += 1
 
-    def flush(self) -> bool:
+    async def flush(self) -> bool:
         if self._buffer_depth == 0:
             return False
         self._buffer_depth -= 1
@@ -140,8 +152,38 @@ class AsyncEventEmitter:
         batch = {event: _consolidate(event, values) for event, values in self._buffered.items()}
         self._buffered.clear()
         self._ensure_dispatcher()
-        self._queue.put_nowait(batch)
+        await self._queue.put(batch)
         return True
+
+    @property
+    def queue_size(self) -> int:
+        """Number of queued application events awaiting dispatch."""
+        return self._queue.qsize()
+
+    async def close(self) -> None:
+        """Drain queued events and stop the dispatcher; a later emit can restart it."""
+        if self._close_task is not None:
+            if asyncio.current_task() is not self._dispatch_task:
+                await self._close_task
+            return
+        self._closing = True
+        dispatcher = self._dispatch_task
+        if dispatcher is None:
+            self._closing = False
+            return
+        self._close_task = asyncio.create_task(self._stop_dispatcher(dispatcher))
+        if asyncio.current_task() is not dispatcher:
+            await self._close_task
+
+    async def _stop_dispatcher(self, dispatcher: asyncio.Task[None]) -> None:
+        try:
+            await self._queue.join()
+            await self._queue.put(_STOP)
+            await dispatcher
+        finally:
+            self._dispatch_task = None
+            self._close_task = None
+            self._closing = False
 
     def is_buffering(self) -> bool:
         return self._buffer_depth > 0
@@ -154,16 +196,22 @@ class AsyncEventEmitter:
             try:
                 return await work(*args, **kwargs)
             finally:
-                self.flush()
+                await self.flush()
 
         return wrapped
 
     async def emit(self, event: str, *args: Any, **kwargs: Any) -> bool:
+        if self._closing:
+            raise RuntimeError("event emitter is closing")
         any_triggered = self._resolve_waiters(event, args, kwargs)
 
         for listener in list(self._internal_listeners.get(event, [])):
             any_triggered = True
-            await _call(listener, *args, **kwargs)
+            try:
+                await _call(listener, *args, **kwargs)
+            except Exception as exc:
+                await self._report_listener_error(event, _event_value(args, kwargs), exc)
+                raise
 
         public_listeners = self._listeners.get(event, [])
         if public_listeners:
@@ -172,7 +220,7 @@ class AsyncEventEmitter:
                 self._buffered[event].append(_event_value(args, kwargs))
             else:
                 self._ensure_dispatcher()
-                self._queue.put_nowait((event, args, kwargs))
+                await self._queue.put((event, args, kwargs))
         return any_triggered
 
     def _resolve_waiters(self, event: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
@@ -208,12 +256,14 @@ class AsyncEventEmitter:
         while True:
             item = await self._queue.get()
             try:
+                if isinstance(item, _Stop):
+                    return
                 if isinstance(item, dict):
                     for handler in list(self._processors):
                         try:
                             await _call(handler, item)
                         except Exception as exc:
-                            await self._report_listener_error("process", handler, exc)
+                            await self._report_listener_error("process", item, exc)
                     for event, payload in item.items():
                         await self._dispatch_public(event, (payload,), {})
                 else:
@@ -229,18 +279,22 @@ class AsyncEventEmitter:
             try:
                 await _call(listener, *args, **kwargs)
             except Exception as exc:
-                await self._report_listener_error(event, listener, exc)
+                await self._report_listener_error(event, _event_value(args, kwargs), exc)
 
-    async def _report_listener_error(
-        self, event: str, listener: Listener | str, error: Exception
-    ) -> None:
-        if event == "listener.error":
+    async def _report_listener_error(self, event: str, value: object, error: Exception) -> None:
+        if event.startswith("error"):
             asyncio.get_running_loop().call_exception_handler(
-                {"message": "PyLeys listener.error handler failed", "exception": error}
+                {"message": "PyLeys error event handler failed", "exception": error}
             )
             return
-        payload = {"event": event, "listener": listener, "error": error}
-        await self._dispatch_public("listener.error", (payload,), {})
+        payload = EventEmitterError(listener=event, value=value, error=error)
+        parts = event.split(".")
+        error_events = ["error"]
+        error_events.extend(
+            "error." + ".".join(parts[:index]) for index in range(1, len(parts) + 1)
+        )
+        for error_event in error_events:
+            await self._dispatch_public(error_event, (payload,), {})
 
     async def wait_for(
         self,

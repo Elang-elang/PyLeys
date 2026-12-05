@@ -30,6 +30,7 @@ class _SingleFileDocument:
 
     async def read(self) -> dict[str, Any]:
         try:
+            await asyncio.to_thread(os.chmod, self.path, 0o600)
             raw = await asyncio.to_thread(self.path.read_text, "utf-8")
         except FileNotFoundError:
             return {}
@@ -39,11 +40,18 @@ class _SingleFileDocument:
         return value
 
     async def write(self, value: dict[str, Any]) -> None:
-        await asyncio.to_thread(self.path.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(self.path.parent.mkdir, parents=True, exist_ok=True, mode=0o700)
         temp_path = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
         data = bufferjson.dumps(value, indent=2)
-        await asyncio.to_thread(temp_path.write_text, data, "utf-8")
-        await asyncio.to_thread(os.replace, temp_path, self.path)
+
+        def write_private() -> None:
+            fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(data)
+            os.replace(temp_path, self.path)
+            os.chmod(self.path, 0o600)
+
+        await asyncio.to_thread(write_private)
 
 
 class SingleFileKeyStore:
@@ -124,6 +132,9 @@ class SingleFileAuthState:
 
 
 def _sqlite_connect(path: Path) -> sqlite3.Connection:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(fd)
+    os.chmod(path, 0o600)
     connection = sqlite3.connect(path, timeout=30)
     connection.execute(
         "CREATE TABLE IF NOT EXISTS pyleys_auth_creds (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL)"

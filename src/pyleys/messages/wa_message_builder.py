@@ -11,7 +11,7 @@ from .wa_message import QuotedMessage, WAMessage, WAMessageKey
 if TYPE_CHECKING:
     from ..types import MessageContent
 
-MediaInput = bytes | bytearray | memoryview | Path
+MediaInput = bytes | bytearray | memoryview | Path | str
 Quoted = WAMessage | QuotedMessage | WAMessageKey
 
 
@@ -165,7 +165,7 @@ class StickerMessage(_MediaMessage):
 
 
 class StickerAudioMessage(_MessageBuilder):
-    _kind = "sticker_audio"
+    _kind = "sticker"
 
     def __init__(
         self,
@@ -176,21 +176,15 @@ class StickerAudioMessage(_MessageBuilder):
         **options: Any,
     ) -> None:
         super().__init__(
-            {
-                "sticker": sticker,
-                "audio": audio,
-                "seconds": seconds,
-                "waveform": waveform,
-            },
-            options,
+            sticker, {**options, "audio": audio, "seconds": seconds, "waveform": waveform}
         )
 
     def is_animated(self, enabled: bool = True) -> Self:
-        return self._field("is_animated", enabled)
+        return self._set_option("is_animated", enabled)
 
     def size(self, width: int, height: int) -> Self:
-        self._field("width", width)
-        return self._field("height", height)
+        self._set_option("width", width)
+        return self._set_option("height", height)
 
 
 class LocationMessage(_MessageBuilder):
@@ -672,9 +666,9 @@ class MessageBuilder:
         if is_animated is not None:
             builder.is_animated(is_animated)
         if width is not None:
-            builder._field("width", width)
+            builder._set_option("width", width)
         if height is not None:
-            builder._field("height", height)
+            builder._set_option("height", height)
         return builder.build()
 
     @staticmethod
