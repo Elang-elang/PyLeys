@@ -72,7 +72,9 @@ from ._shared import (
 )
 from .models import MediaUpload
 
-_MEDIA_TEMP_PATHS: ContextVar[list[Path] | None] = ContextVar("pyleys_media_temp_paths", default=None)
+_MEDIA_TEMP_PATHS: ContextVar[list[Path] | None] = ContextVar(
+    "pyleys_media_temp_paths", default=None
+)
 
 if TYPE_CHECKING:
     from ..proto.WAProto_pb2 import Message as WAProtoMessage
@@ -132,6 +134,7 @@ class _MessageMixin(_ClientContext):
         if isinstance(data, Path):
             source_path = data
         else:
+
             def write_source() -> Path:
                 fd, name = tempfile.mkstemp(prefix="pyleys-source-", suffix=".media")
                 path = Path(name)
@@ -573,7 +576,9 @@ class _MessageMixin(_ClientContext):
             image_hint = urllib.parse.urlparse(str(image)).path
             options["mimetype"] = mimetype or mimetypes.guess_type(image_hint)[0] or "image/jpeg"
             image_data = await self._load_media_input(image)
-            image_data, changed, available = await self._normalize_send_media(image_data, target="image")
+            image_data, changed, available = await self._normalize_send_media(
+                image_data, target="image"
+            )
             if changed or available:
                 options["mimetype"] = "image/jpeg"
             encrypted, uploaded = await self._encrypt_upload_source(
@@ -1004,7 +1009,9 @@ class _MessageMixin(_ClientContext):
         if kind == "audio":
             options.pop("ptt", None)
             if ptt:
-                data, changed, available = await self._normalize_send_media(data, target="voice_note")
+                data, changed, available = await self._normalize_send_media(
+                    data, target="voice_note"
+                )
                 if changed or available:
                     options["mimetype"] = "audio/ogg; codecs=opus"
                 if options.get("waveform") is None:
@@ -1093,7 +1100,9 @@ class _MessageMixin(_ClientContext):
                 if isinstance(data, Path):
                     # shortcut: WebP metadata editing buffers the file; stream chunk rewriting if larger stickers need metadata.
                     if data.stat().st_size > 8 * 1024 * 1024:
-                        raise ValueError("sticker metadata is limited to files no larger than 8 MiB")
+                        raise ValueError(
+                            "sticker metadata is limited to files no larger than 8 MiB"
+                        )
                     data = await asyncio.to_thread(data.read_bytes)
                 data = add_sticker_metadata(data, sticker_metadata)
             return await self._send_sticker_payload(
@@ -2712,9 +2721,7 @@ class _MessageMixin(_ClientContext):
             if len(body) > 1024 * 1024:
                 raise MediaUploadError("upload response exceeded 1 MiB")
             if response.status < 200 or response.status >= 300:
-                raise MediaUploadError(
-                    f"upload http error {response.status}: {body[:200]!r}"
-                )
+                raise MediaUploadError(f"upload http error {response.status}: {body[:200]!r}")
             return body
         except MediaUploadError:
             raise

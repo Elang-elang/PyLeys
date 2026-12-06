@@ -38,9 +38,7 @@ async def _read_text(path: Path) -> str:
 
 async def _write_text(path: Path, data: str) -> None:
     def write_private() -> None:
-        fd, temp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-        )
+        fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
         temp = Path(temp_name)
         try:
             os.chmod(temp, 0o600)

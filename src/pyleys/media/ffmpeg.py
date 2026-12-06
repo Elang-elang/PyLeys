@@ -65,7 +65,9 @@ def _matches(target: MediaTarget, fmt: str, codecs: set[str]) -> bool:
     if target in {"voice_note", "sticker_audio"}:
         return any(name.startswith("ogg") for name in names) and "opus" in codecs
     if target == "video":
-        return any(name in {"mov", "mp4", "3gp", "3g2", "mj2"} for name in names) and "h264" in codecs
+        return (
+            any(name in {"mov", "mp4", "3gp", "3g2", "mj2"} for name in names) and "h264" in codecs
+        )
     return any(name.startswith("webp") for name in names) or "webp" in codecs
 
 
@@ -90,7 +92,13 @@ def _normalize_sync(
 ) -> Path | bytes | bytearray | memoryview:
     own_input = not isinstance(source, Path)
     input_path = _write_input(source) if own_input else source
-    output_suffix = {"image": ".jpg", "voice_note": ".ogg", "sticker_audio": ".ogg", "video": ".mp4", "sticker": ".webp"}[target]
+    output_suffix = {
+        "image": ".jpg",
+        "voice_note": ".ogg",
+        "sticker_audio": ".ogg",
+        "video": ".mp4",
+        "sticker": ".webp",
+    }[target]
     output_fd, output_name = tempfile.mkstemp(prefix="pyleys-converted-", suffix=output_suffix)
     os.close(output_fd)
     output_path = Path(output_name)
@@ -121,7 +129,17 @@ def _normalize_sync(
         else:
             args = ["-frames:v", "1", "-c:v", "libwebp", "-q:v", "75", "-f", "webp"]
         result = subprocess.run(
-            [ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(input_path), *args, str(output_path)],
+            [
+                ffmpeg,
+                "-nostdin",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(input_path),
+                *args,
+                str(output_path),
+            ],
             capture_output=True,
             text=True,
             timeout=180,
@@ -191,7 +209,10 @@ def _waveform_sync(source: bytes | bytearray | memoryview | Path, ffmpeg: str) -
             check=False,
         )
         if result.returncode or len(result.stdout) != 64 * 64 * 3:
-            raise MediaConversionError(result.stderr.decode("utf-8", "replace").strip() or "ffmpeg waveform generation failed")
+            raise MediaConversionError(
+                result.stderr.decode("utf-8", "replace").strip()
+                or "ffmpeg waveform generation failed"
+            )
         image = result.stdout
         return bytes(
             min(100, max(0, round(max(image[(y * 64 + x) * 3] for y in range(64)) * 100 / 255)))

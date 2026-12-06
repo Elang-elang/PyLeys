@@ -27,7 +27,9 @@ def _fetch_latest_version() -> tuple[int, int, int]:
         with urlopen(request, timeout=20) as response:
             script = response.read(2_000_000).decode("utf-8", "replace")
     except OSError as error:
-        raise TransportError("failed to fetch the latest WhatsApp Web version from sw.js") from error
+        raise TransportError(
+            "failed to fetch the latest WhatsApp Web version from sw.js"
+        ) from error
 
     match = re.search(r'client_revision\\?":\s*(\d+)', script)
     if match is None:

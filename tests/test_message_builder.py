@@ -79,9 +79,9 @@ def test_text_and_media_builders() -> None:
         "width": 10,
         "height": 20,
     }
-    assert StickerMessage(
-        b"sticker", audio=b"audio", seconds=2, waveform=bytes(64)
-    ).size(10, 20).build() == {
+    assert StickerMessage(b"sticker", audio=b"audio", seconds=2, waveform=bytes(64)).size(
+        10, 20
+    ).build() == {
         "sticker": b"sticker",
         "audio": b"audio",
         "seconds": 2,

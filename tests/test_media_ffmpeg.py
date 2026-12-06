@@ -10,7 +10,9 @@ from pyleys.media import ffmpeg
 
 
 @pytest.mark.asyncio
-async def test_normalize_falls_back_when_ffmpeg_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_normalize_falls_back_when_ffmpeg_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     source = b"legacy media payload"
     monkeypatch.setattr(ffmpeg, "_toolchain", lambda: None)
 

@@ -48,9 +48,10 @@ def test_file_backed_media_encryption_roundtrips_and_hashes(tmp_path) -> None:
         assert encrypted.file_length == len(plaintext)
         assert encrypted.file_sha256 == hashlib.sha256(plaintext).digest()
         assert encrypted.file_enc_sha256 == hashlib.sha256(enc_bytes).digest()
-        assert decrypt_media_bytes(
-            enc_bytes, media_key=encrypted.media_key, media_type="audio"
-        ) == plaintext
+        assert (
+            decrypt_media_bytes(enc_bytes, media_key=encrypted.media_key, media_type="audio")
+            == plaintext
+        )
     finally:
         encrypted.enc_path.unlink(missing_ok=True)
 

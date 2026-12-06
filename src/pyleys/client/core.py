@@ -109,7 +109,9 @@ class _ClientCore(_ClientContext):
         """Connect and authenticate the WebSocket using the loaded auth state."""
         await self.socket.connect()
 
-    async def request_pairing_code(self, phone_number: str, /, *, safety: bool = False) -> str | None:
+    async def request_pairing_code(
+        self, phone_number: str, /, *, safety: bool = False
+    ) -> str | None:
         """Request a linked-device pairing code for an international phone number.
 
         Call after ``connect()``. The returned code is entered in WhatsApp's
