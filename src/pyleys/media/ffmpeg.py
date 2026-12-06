@@ -71,7 +71,7 @@ def _matches(target: MediaTarget, fmt: str, codecs: set[str]) -> bool:
     return any(name.startswith("webp") for name in names) or "webp" in codecs
 
 
-def _write_input(source: bytes | bytearray | memoryview) -> Path:
+def _write_input(source: bytes) -> Path:
     fd, name = tempfile.mkstemp(prefix="pyleys-source-", suffix=".media")
     try:
         with os.fdopen(fd, "wb") as output:
@@ -83,15 +83,19 @@ def _write_input(source: bytes | bytearray | memoryview) -> Path:
 
 
 def _normalize_sync(
-    source: bytes | bytearray | memoryview | Path,
+    source: bytes | Path,
     *,
     target: MediaTarget,
     animated: bool,
     ffmpeg: str,
     ffprobe: str,
-) -> Path | bytes | bytearray | memoryview:
-    own_input = not isinstance(source, Path)
-    input_path = _write_input(source) if own_input else source
+) -> Path | bytes:
+    if isinstance(source, Path):
+        input_path = source
+        own_input = False
+    else:
+        input_path = _write_input(source)
+        own_input = True
     output_suffix = {
         "image": ".jpg",
         "voice_note": ".ogg",
@@ -161,11 +165,11 @@ def _normalize_sync(
 
 
 async def normalize_media(
-    source: bytes | bytearray | memoryview | Path,
+    source: bytes | Path,
     *,
     target: MediaTarget,
     animated: bool = False,
-) -> bytes | bytearray | memoryview | Path:
+) -> bytes | Path:
     """Normalize supported send media when FFmpeg and ffprobe are installed."""
     tools = _toolchain()
     if tools is None:
@@ -181,9 +185,13 @@ async def normalize_media(
     )
 
 
-def _waveform_sync(source: bytes | bytearray | memoryview | Path, ffmpeg: str) -> bytes:
-    own_input = not isinstance(source, Path)
-    path = _write_input(source) if own_input else source
+def _waveform_sync(source: bytes | Path, ffmpeg: str) -> bytes:
+    if isinstance(source, Path):
+        path = source
+        own_input = False
+    else:
+        path = _write_input(source)
+        own_input = True
     try:
         result = subprocess.run(
             [
@@ -224,7 +232,7 @@ def _waveform_sync(source: bytes | bytearray | memoryview | Path, ffmpeg: str) -
 
 
 async def generate_waveform(
-    source: bytes | bytearray | memoryview | Path,
+    source: bytes | Path,
 ) -> bytes | None:
     """Return a 64-level waveform when the optional FFmpeg toolchain is available."""
     tools = _toolchain()
@@ -233,12 +241,16 @@ async def generate_waveform(
     return await asyncio.to_thread(_waveform_sync, source, tools[0])
 
 
-async def probe_duration(source: bytes | bytearray | memoryview | Path) -> int | None:
+async def probe_duration(source: bytes | Path) -> int | None:
     tools = _toolchain()
     if tools is None:
         return None
-    own_input = not isinstance(source, Path)
-    path = _write_input(source) if own_input else source
+    if isinstance(source, Path):
+        path = source
+        own_input = False
+    else:
+        path = _write_input(source)
+        own_input = True
     try:
         _fmt, _codecs, duration = await asyncio.to_thread(_probe, path, tools[1])
         return max(0, round(duration)) if duration is not None else None

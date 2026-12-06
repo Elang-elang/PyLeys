@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import importlib
 import os
 from pathlib import Path
+from typing import Any, cast
 
 from ..exceptions import AuthError
 
@@ -32,7 +34,7 @@ class AuthLease:
         try:
             os.chmod(self.path, 0o600)
             if os.name == "nt":
-                import msvcrt
+                msvcrt = cast(Any, importlib.import_module("msvcrt"))
 
                 if os.fstat(fd).st_size == 0:
                     os.write(fd, b"\0")
@@ -59,7 +61,7 @@ class AuthLease:
     def _release_sync(fd: int) -> None:
         try:
             if os.name == "nt":
-                import msvcrt
+                msvcrt = cast(Any, importlib.import_module("msvcrt"))
 
                 os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)

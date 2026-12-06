@@ -1715,7 +1715,7 @@ class _MessageMixin(_ClientContext):
 
         if width is None or height is None:
             probe_data = data if isinstance(data, bytes) else None
-            if probe_data is None and data.stat().st_size <= 2 * 1024 * 1024:
+            if isinstance(data, Path) and data.stat().st_size <= 2 * 1024 * 1024:
                 probe_data = await asyncio.to_thread(data.read_bytes)
             size = probe_webp_size(probe_data) if probe_data is not None else None
             if size:
