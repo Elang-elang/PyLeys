@@ -8,6 +8,7 @@ import http.client
 import io
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import tempfile
@@ -15,8 +16,10 @@ import urllib.parse
 import zlib
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, cast
 
+from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from ..crypto.aes import _pkcs7_unpad, aes_decrypt_cbc_pkcs7, aes_encrypt_cbc_pkcs7
@@ -111,6 +114,22 @@ class EncryptedMedia:
     mac: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class EncryptedMediaFile:
+    """File-backed encrypted media; the caller owns and removes ``enc_path``."""
+
+    media_key: bytes
+    enc_path: Path
+    file_sha256: bytes
+    file_enc_sha256: bytes
+    file_length: int
+    mac: bytes
+
+    @property
+    def enc_length(self) -> int:
+        return self.enc_path.stat().st_size
+
+
 def _b64_for_upload(raw: bytes) -> str:
     """
     WhatsApp media upload token encoding (matches Baileys).
@@ -172,6 +191,48 @@ def encrypt_media_bytes(data: bytes, *, media_type: str) -> EncryptedMedia:
         file_length=len(plaintext),
         mac=mac,
     )
+
+
+def encrypt_media_file(path: str | Path, *, media_type: str) -> EncryptedMediaFile:
+    """Encrypt a media file in bounded chunks into a private temporary file."""
+    source = Path(path)
+    media_key = secrets.token_bytes(32)
+    keys = get_media_keys(media_key, media_type)
+    encryptor = Cipher(algorithms.AES(keys.cipher_key), modes.CBC(keys.iv)).encryptor()
+    padder = padding.PKCS7(algorithms.AES.block_size).padder()
+    media_mac = hmac.new(keys.mac_key, keys.iv, hashlib.sha256)
+    plain_hash = hashlib.sha256()
+    encrypted_hash = hashlib.sha256()
+    fd, temp_name = tempfile.mkstemp(prefix="pyleys-media-", suffix=".enc")
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as output_file, source.open("rb") as input_file:
+            while chunk := input_file.read(_DOWNLOAD_CHUNK_SIZE):
+                plain_hash.update(chunk)
+                encrypted = encryptor.update(padder.update(chunk))
+                if encrypted:
+                    output_file.write(encrypted)
+                    media_mac.update(encrypted)
+                    encrypted_hash.update(encrypted)
+            tail = encryptor.update(padder.finalize()) + encryptor.finalize()
+            if tail:
+                output_file.write(tail)
+                media_mac.update(tail)
+                encrypted_hash.update(tail)
+            mac = media_mac.digest()[:10]
+            output_file.write(mac)
+            encrypted_hash.update(mac)
+        return EncryptedMediaFile(
+            media_key=media_key,
+            enc_path=temp_path,
+            file_sha256=plain_hash.digest(),
+            file_enc_sha256=encrypted_hash.digest(),
+            file_length=source.stat().st_size,
+            mac=mac,
+        )
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def decrypt_media_bytes(
@@ -370,6 +431,36 @@ async def download_bytes(
         max_bytes=max_bytes,
         timeout_s=timeout_s,
     )
+
+
+async def download_to_temp_file(
+    url: str,
+    *,
+    origin: str = DEFAULT_ORIGIN,
+    max_bytes: int | None = DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES,
+    timeout_s: float = 30.0,
+) -> Path:
+    """Stream HTTP(S) media into a private temporary file and return its path."""
+
+    def download() -> Path:
+        fd, name = tempfile.mkstemp(prefix="pyleys-input-", suffix=".media")
+        os.close(fd)
+        path = Path(name)
+        try:
+            with path.open("wb") as output:
+                _download_to_file(
+                    url,
+                    output,
+                    origin=origin,
+                    max_bytes=max_bytes,
+                    timeout_s=timeout_s,
+                )
+            return path
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+    return await asyncio.to_thread(download)
 
 
 def _decrypt_spooled_media(

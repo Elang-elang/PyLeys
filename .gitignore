@@ -198,6 +198,7 @@ cython_debug/
 /auth/
 /auth-*/
 manual_tests/*
+/manual_test/
 pyleys.sqlite3
 pyleys.sqlite3-*
 

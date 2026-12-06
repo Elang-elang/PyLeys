@@ -60,8 +60,10 @@ What works today:
 
 Important limitations:
 
-- Media thumbnails and waveforms are not generated automatically; pass
-  `jpeg_thumbnail` or `waveform` when needed
+- Missing voice-note and audio-sticker waveforms are generated when FFmpeg is
+  available; video thumbnails still need to be supplied with `jpeg_thumbnail`
+- FFmpeg and ffprobe are optional external tools for outgoing media normalization;
+  without them, PyLeys keeps the current input handling
 - App-state sync is best-effort and depends on keys from the primary phone
 - Chat history requires an anchored per-chat request; full history export is disabled
 - Rich HTML/Rich Response uses an undocumented WhatsApp format and **may not work
@@ -358,8 +360,8 @@ protoc -Iproto --python_out=src/pyleys/proto proto/WAProto.proto
 
 ## Documentation
 
-- [English API reference](docs/en/API_REFERENCE.md)
-- [Referensi API Bahasa Indonesia](docs/id/API_REFERENCE.md)
+- [English API reference](https://github.com/Elang-elang/PyLeys/blob/master/docs/en/API_REFERENCE.md)
+- [Referensi API Bahasa Indonesia](https://github.com/Elang-elang/PyLeys/blob/master/docs/id/API_REFERENCE.md)
 
 ## Credits
 
@@ -368,5 +370,5 @@ protoc -Iproto --python_out=src/pyleys/proto proto/WAProto.proto
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md),
-and [`SECURITY.md`](SECURITY.md).
+See [`CONTRIBUTING.md`](https://github.com/Elang-elang/PyLeys/blob/master/CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md),
+and [`SECURITY.md`](https://github.com/Elang-elang/PyLeys/blob/master/SECURITY.md).

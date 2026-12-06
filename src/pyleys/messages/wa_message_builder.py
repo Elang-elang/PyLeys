@@ -150,7 +150,21 @@ class DocumentMessage(_MediaMessage):
 class StickerMessage(_MediaMessage):
     _kind = "sticker"
 
-    def __init__(self, sticker: MediaInput, **options: Any) -> None:
+    def __init__(
+        self,
+        sticker: MediaInput,
+        *,
+        audio: MediaInput | None = None,
+        seconds: int | None = None,
+        waveform: bytes | None = None,
+        **options: Any,
+    ) -> None:
+        if audio is not None:
+            options["audio"] = audio
+        if seconds is not None:
+            options["seconds"] = seconds
+        if waveform is not None:
+            options["waveform"] = waveform
         super().__init__(sticker, options)
 
     def is_animated(self, enabled: bool = True) -> Self:
@@ -162,29 +176,6 @@ class StickerMessage(_MediaMessage):
 
     def png_thumbnail(self, value: bytes) -> Self:
         return self._set_option("png_thumbnail", value)
-
-
-class StickerAudioMessage(_MessageBuilder):
-    _kind = "sticker"
-
-    def __init__(
-        self,
-        sticker: MediaInput,
-        audio: MediaInput,
-        seconds: int,
-        waveform: bytes,
-        **options: Any,
-    ) -> None:
-        super().__init__(
-            sticker, {**options, "audio": audio, "seconds": seconds, "waveform": waveform}
-        )
-
-    def is_animated(self, enabled: bool = True) -> Self:
-        return self._set_option("is_animated", enabled)
-
-    def size(self, width: int, height: int) -> Self:
-        self._set_option("width", width)
-        return self._set_option("height", height)
 
 
 class LocationMessage(_MessageBuilder):
@@ -647,29 +638,17 @@ class MessageBuilder:
         return DocumentMessage(document, **options).build()
 
     @staticmethod
-    def sticker(sticker: MediaInput, **options: Any) -> MessageContent:
-        return StickerMessage(sticker, **options).build()
-
-    @staticmethod
-    def sticker_audio(
+    def sticker(
         sticker: MediaInput,
-        audio: MediaInput,
-        seconds: int,
-        waveform: bytes,
         *,
-        is_animated: bool | None = None,
-        width: int | None = None,
-        height: int | None = None,
+        audio: MediaInput | None = None,
+        seconds: int | None = None,
+        waveform: bytes | None = None,
         **options: Any,
     ) -> MessageContent:
-        builder = StickerAudioMessage(sticker, audio, seconds, waveform, **options)
-        if is_animated is not None:
-            builder.is_animated(is_animated)
-        if width is not None:
-            builder._set_option("width", width)
-        if height is not None:
-            builder._set_option("height", height)
-        return builder.build()
+        return StickerMessage(
+            sticker, audio=audio, seconds=seconds, waveform=waveform, **options
+        ).build()
 
     @staticmethod
     def location(
@@ -1004,7 +983,6 @@ __all__ = [
     "ReactionMessage",
     "RichHtmlMessage",
     "RichResponseMessage",
-    "StickerAudioMessage",
     "StickerMessage",
     "TemplateButtonsMessage",
     "TextMessage",

@@ -28,7 +28,6 @@ from pyleys.messages import (
     ReactionMessage,
     RichHtmlMessage,
     RichResponseMessage,
-    StickerAudioMessage,
     StickerMessage,
     TemplateButtonsMessage,
     TextMessage,
@@ -80,7 +79,9 @@ def test_text_and_media_builders() -> None:
         "width": 10,
         "height": 20,
     }
-    assert StickerAudioMessage(b"sticker", b"audio", 2, bytes(64)).size(10, 20).build() == {
+    assert StickerMessage(
+        b"sticker", audio=b"audio", seconds=2, waveform=bytes(64)
+    ).size(10, 20).build() == {
         "sticker": b"sticker",
         "audio": b"audio",
         "seconds": 2,
@@ -282,11 +283,11 @@ def test_message_builder_helpers_return_send_message_payloads() -> None:
     )
     assert product["product"]["product"]["description"] == "Desc"
     assert product["product"]["body"] == "Body"
-    sticker_audio = MessageBuilder.sticker_audio(
+    sticker_audio = MessageBuilder.sticker(
         b"sticker",
-        b"audio",
-        2,
-        bytes(64),
+        audio=b"audio",
+        seconds=2,
+        waveform=bytes(64),
         is_animated=True,
         width=10,
         height=20,

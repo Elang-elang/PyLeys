@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyleys"
-version = "0.1.0a3"
+version = "0.1.5b0"
 description = "Async Python client for the WhatsApp Web protocol, inspired by Baileys."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,7 +12,7 @@ license = { file = "LICENSE" }
 authors = [{ name = "Elang Muhammad" }]
 keywords = ["whatsapp", "websocket", "asyncio", "protocol", "baileys", "pyleys"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
@@ -84,3 +84,6 @@ follow_imports = "skip"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pyleys"]
+
+[tool.hatch.build]
+exclude = ["/manual_test"]

@@ -70,6 +70,10 @@ class MediaUploadError(MediaError):
     """Media upload to WhatsApp MMG failed."""
 
 
+class MediaConversionError(MediaError):
+    """Media probing, normalization, or waveform generation failed."""
+
+
 class MediaDownloadError(MediaError):
     """Media download/decryption failed."""
 

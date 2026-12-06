@@ -9,6 +9,22 @@ All notable changes to PyLeys are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versioning follows
 [Semantic Versioning](https://semver.org/).
 
+# [0.1.5b0] - 2026-12-06
+
+### Added
+
+- `get_latest_version()` fetches the current WhatsApp Web version from `sw.js`; `SocketConfig.version` now resolves `"latest"` on first connection.
+- `EventError` replaces the old `EventEmitterError` public name.
+- Optional FFmpeg-based media normalization and waveform generation for outgoing media, with `MediaConversionError` for tool failures.
+
+### Changed
+
+- Package metadata now identifies PyLeys as Beta.
+- `MessageBuilder.sticker()` accepts sticker audio fields; the separate `sticker_audio()` builder was removed.
+- Incoming message processing is bounded and applies receive backpressure; background task failures are reported through hierarchical error events.
+- Failed handshakes reset the partial socket, persistent auth has an exclusive cross-process lease, and auth files use unpredictable exclusive temporary writes.
+- Outgoing media paths are staged, encrypted, and uploaded in bounded chunks. FFmpeg normalization is optional; download behavior is unchanged.
+
 # [0.1.0a2] - 2026-11-29
 
 ### Fixed

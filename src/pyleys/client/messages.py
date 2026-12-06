@@ -5,7 +5,9 @@ import contextlib
 import http.client
 import json
 import mimetypes
+import os
 import secrets
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -13,6 +15,7 @@ import urllib.request
 import uuid
 import warnings
 from collections.abc import AsyncIterator, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Unpack, cast, overload
 
@@ -35,11 +38,11 @@ from ..media import (
     add_sticker_metadata,
     build_upload_url,
     download_and_decrypt_media_stream,
-    download_bytes,
-    encrypt_media_bytes,
     parse_upload_response,
     url_from_direct_path,
 )
+from ..media.core import EncryptedMediaFile, download_to_temp_file, encrypt_media_file
+from ..media.ffmpeg import ffmpeg_available, generate_waveform, normalize_media, probe_duration
 from ..messages import (
     MessageUpsert,
     QuotedMessage,
@@ -54,7 +57,6 @@ from ..messages import (
 from ..messages.wa_message import normalize_message_content
 from ..store import ChatInfo, MessageInfo
 from ..types import MessageContent, RelayOptions, SendOptions
-from ..utils.asyncio import ensure_task
 from ..wabinary import S_WHATSAPP_NET
 from ..wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from ..wabinary.types import BinaryNode
@@ -70,6 +72,8 @@ from ._shared import (
 )
 from .models import MediaUpload
 
+_MEDIA_TEMP_PATHS: ContextVar[list[Path] | None] = ContextVar("pyleys_media_temp_paths", default=None)
+
 if TYPE_CHECKING:
     from ..proto.WAProto_pb2 import Message as WAProtoMessage
     from ..proto.WAProto_pb2 import WebMessageInfo as WAWebMessageInfo
@@ -83,15 +87,96 @@ else:
 class _MessageMixin(_ClientContext):
     """Messages methods for the public client facade."""
 
-    async def _load_media_input(self, value: Any) -> bytes:
-        # shortcut: uploads are buffered in memory, upgrade when encryption and upload share a file-backed interface.
+    def _remember_media_temp(self, path: Path) -> None:
+        paths = _MEDIA_TEMP_PATHS.get()
+        if paths is not None:
+            paths.append(path)
+
+    async def _small_media_bytes(self, data: bytes | Path) -> bytes | None:
+        if isinstance(data, bytes):
+            return data
+        if data.stat().st_size > 8 * 1024 * 1024:
+            return None
+        return await asyncio.to_thread(data.read_bytes)
+
+    async def _load_media_input(self, value: Any) -> bytes | Path:
         if isinstance(value, (bytes, bytearray, memoryview)):
-            return bytes(value)
+            return value if isinstance(value, bytes) else bytes(value)
         if isinstance(value, str) and value.startswith(("https://", "http://")):
-            return await download_bytes(value)
+            path = await download_to_temp_file(value)
+            self._remember_media_temp(path)
+            return path
         if isinstance(value, (str, Path)):
-            return await asyncio.to_thread(Path(value).expanduser().read_bytes)
+            return Path(value).expanduser()
         raise TypeError("media must be bytes, a path, or an HTTP(S) URL")
+
+    async def _normalize_send_media(
+        self,
+        data: bytes | Path,
+        *,
+        target: Literal["image", "voice_note", "video", "sticker", "sticker_audio"],
+        animated: bool = False,
+    ) -> tuple[bytes | Path, bool, bool]:
+        available = ffmpeg_available()
+        normalized = await normalize_media(data, target=target, animated=animated)
+        changed = normalized is not data
+        if changed and isinstance(normalized, Path):
+            self._remember_media_temp(normalized)
+        return normalized, changed, available
+
+    async def _encrypt_upload_source(
+        self, data: bytes | Path, *, media_type: str, timeout_s: float
+    ) -> tuple[EncryptedMediaFile, MediaUpload]:
+        source_path: Path
+        temporary_source = False
+        if isinstance(data, Path):
+            source_path = data
+        else:
+            def write_source() -> Path:
+                fd, name = tempfile.mkstemp(prefix="pyleys-source-", suffix=".media")
+                path = Path(name)
+                try:
+                    with os.fdopen(fd, "wb") as source_file:
+                        source_file.write(data)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+                return path
+
+            source_path = await asyncio.to_thread(write_source)
+            temporary_source = True
+        try:
+            encrypted = await asyncio.to_thread(
+                encrypt_media_file, source_path, media_type=media_type
+            )
+            try:
+                uploaded = await self._upload_encrypted_media(
+                    media_type=media_type, enc=encrypted, timeout_s=timeout_s
+                )
+                return encrypted, uploaded
+            finally:
+                encrypted.enc_path.unlink(missing_ok=True)
+        finally:
+            if temporary_source:
+                source_path.unlink(missing_ok=True)
+
+    async def send_message(
+        self,
+        jid: str,
+        content: MessageContent,
+        send_options: SendOptions | None = None,
+        **kw_send_options: Unpack[SendOptions],
+    ) -> str:
+        paths: list[Path] = []
+        token = _MEDIA_TEMP_PATHS.set(paths)
+        try:
+            return await self._send_message_impl(
+                jid, content, send_options=send_options, **kw_send_options
+            )
+        finally:
+            _MEDIA_TEMP_PATHS.reset(token)
+            for path in paths:
+                path.unlink(missing_ok=True)
 
     async def relay_message(
         self,
@@ -134,7 +219,7 @@ class _MessageMixin(_ClientContext):
             additional_nodes=relay_options.get("additional_nodes"),
         )
 
-    async def send_message(
+    async def _send_message_impl(
         self,
         jid: str,
         content: MessageContent,
@@ -487,10 +572,12 @@ class _MessageMixin(_ClientContext):
                 _populate_proto_message(product_message.catalog, catalog)
             image_hint = urllib.parse.urlparse(str(image)).path
             options["mimetype"] = mimetype or mimetypes.guess_type(image_hint)[0] or "image/jpeg"
-            image_bytes = await self._load_media_input(image)
-            encrypted = encrypt_media_bytes(image_bytes, media_type="image")
-            uploaded = await self._upload_encrypted_media(
-                media_type="image", enc=encrypted, timeout_s=upload_timeout_s
+            image_data = await self._load_media_input(image)
+            image_data, changed, available = await self._normalize_send_media(image_data, target="image")
+            if changed or available:
+                options["mimetype"] = "image/jpeg"
+            encrypted, uploaded = await self._encrypt_upload_source(
+                image_data, media_type="image", timeout_s=upload_timeout_s
             )
 
             image_message = product_message.product.productImage
@@ -908,12 +995,22 @@ class _MessageMixin(_ClientContext):
                 options.setdefault("filename", Path(path_hint).name)
         data = await self._load_media_input(value)
         if kind == "image":
+            data, changed, available = await self._normalize_send_media(data, target="image")
+            if changed or available:
+                options["mimetype"] = "image/jpeg"
             return await self._send_image_payload(
                 jid, data, **cast(Any, options), **cast(Any, common)
             )
         if kind == "audio":
             options.pop("ptt", None)
             if ptt:
+                data, changed, available = await self._normalize_send_media(data, target="voice_note")
+                if changed or available:
+                    options["mimetype"] = "audio/ogg; codecs=opus"
+                if options.get("waveform") is None:
+                    generated = await generate_waveform(data)
+                    if generated is not None:
+                        options["waveform"] = generated
                 return await self._send_voice_note_payload(
                     jid, data, **cast(Any, options), **cast(Any, common)
                 )
@@ -921,10 +1018,20 @@ class _MessageMixin(_ClientContext):
                 jid, data, **cast(Any, options), **cast(Any, common)
             )
         if kind == "voice_note":
+            data, changed, available = await self._normalize_send_media(data, target="voice_note")
+            if changed or available:
+                options["mimetype"] = "audio/ogg; codecs=opus"
+            if options.get("waveform") is None:
+                generated = await generate_waveform(data)
+                if generated is not None:
+                    options["waveform"] = generated
             return await self._send_voice_note_payload(
                 jid, data, **cast(Any, options), **cast(Any, common)
             )
         if kind == "video":
+            data, changed, available = await self._normalize_send_media(data, target="video")
+            if changed or available:
+                options["mimetype"] = "video/mp4"
             return await self._send_video_payload(
                 jid, data, **cast(Any, options), **cast(Any, common)
             )
@@ -960,7 +1067,13 @@ class _MessageMixin(_ClientContext):
                     or any(level > 100 for level in waveform)
                 ):
                     raise ValueError("sticker audio waveform must contain 64 levels from 0 to 100")
-                options["audio_data"] = await self._load_media_input(audio_data)
+                audio_source = await self._load_media_input(audio_data)
+                audio_source, _audio_changed, _available = await self._normalize_send_media(
+                    audio_source, target="sticker_audio"
+                )
+                options["audio_data"] = audio_source
+                if waveform is None:
+                    waveform = await generate_waveform(audio_source)
                 options["audio_seconds"] = seconds
                 options["waveform"] = bytes(waveform) if waveform is not None else None
             elif seconds is not None or waveform is not None:
@@ -970,7 +1083,18 @@ class _MessageMixin(_ClientContext):
                 for key in ("creator", "name_pack", "emojis", "pack_id")
                 if key in options
             }
+            if not options.get("is_lottie", False):
+                data, changed, available = await self._normalize_send_media(
+                    data, target="sticker", animated=bool(options.get("is_animated", False))
+                )
+                if changed or available:
+                    options["mimetype"] = "image/webp"
             if sticker_metadata:
+                if isinstance(data, Path):
+                    # shortcut: WebP metadata editing buffers the file; stream chunk rewriting if larger stickers need metadata.
+                    if data.stat().st_size > 8 * 1024 * 1024:
+                        raise ValueError("sticker metadata is limited to files no larger than 8 MiB")
+                    data = await asyncio.to_thread(data.read_bytes)
                 data = add_sticker_metadata(data, sticker_metadata)
             return await self._send_sticker_payload(
                 jid, data, **cast(Any, options), **cast(Any, common)
@@ -1219,7 +1343,7 @@ class _MessageMixin(_ClientContext):
     async def _send_image_payload(
         self,
         jid: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         mimetype: str = "image/jpeg",
         caption: str | None = None,
@@ -1239,9 +1363,8 @@ class _MessageMixin(_ClientContext):
 
         from ..proto import WAProto_pb2 as proto
 
-        enc = encrypt_media_bytes(data, media_type="image")
-        up = await self._upload_encrypted_media(
-            media_type="image", enc=enc, timeout_s=upload_timeout_s
+        enc, up = await self._encrypt_upload_source(
+            data, media_type="image", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
@@ -1279,7 +1402,7 @@ class _MessageMixin(_ClientContext):
     async def _send_voice_note_payload(
         self,
         jid: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         mimetype: str = "audio/ogg; codecs=opus",
         seconds: int | None = None,
@@ -1301,9 +1424,8 @@ class _MessageMixin(_ClientContext):
         from ..media import probe_ogg_opus_duration_s
         from ..proto import WAProto_pb2 as proto
 
-        enc = encrypt_media_bytes(data, media_type="ptt")
-        up = await self._upload_encrypted_media(
-            media_type="ptt", enc=enc, timeout_s=upload_timeout_s
+        enc, up = await self._encrypt_upload_source(
+            data, media_type="ptt", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
@@ -1320,9 +1442,12 @@ class _MessageMixin(_ClientContext):
         if view_once:
             am.viewOnce = True
         if seconds is None:
-            dur = probe_ogg_opus_duration_s(data)
-            if dur is not None:
-                seconds = max(int(dur + 0.5), 0)
+            seconds = await probe_duration(data)
+            if seconds is None:
+                probe_data = await self._small_media_bytes(data)
+                dur = probe_ogg_opus_duration_s(probe_data) if probe_data is not None else None
+                if dur is not None:
+                    seconds = max(int(dur + 0.5), 0)
         if seconds is not None:
             am.seconds = int(seconds)
         if waveform is not None:
@@ -1348,7 +1473,7 @@ class _MessageMixin(_ClientContext):
     async def _send_audio_payload(
         self,
         jid: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         mimetype: str = "audio/mpeg",
         seconds: int | None = None,
@@ -1365,9 +1490,8 @@ class _MessageMixin(_ClientContext):
         """Upload and send a regular audio message (not a voice note)."""
         from ..proto import WAProto_pb2 as proto
 
-        enc = encrypt_media_bytes(data, media_type="audio")
-        up = await self._upload_encrypted_media(
-            media_type="audio", enc=enc, timeout_s=upload_timeout_s
+        enc, up = await self._encrypt_upload_source(
+            data, media_type="audio", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
@@ -1404,7 +1528,7 @@ class _MessageMixin(_ClientContext):
     async def _send_document_payload(
         self,
         jid: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         mimetype: str = "application/octet-stream",
         filename: str | None = None,
@@ -1424,9 +1548,8 @@ class _MessageMixin(_ClientContext):
 
         from ..proto import WAProto_pb2 as proto
 
-        enc = encrypt_media_bytes(data, media_type="document")
-        up = await self._upload_encrypted_media(
-            media_type="document", enc=enc, timeout_s=upload_timeout_s
+        enc, up = await self._encrypt_upload_source(
+            data, media_type="document", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
@@ -1464,7 +1587,7 @@ class _MessageMixin(_ClientContext):
     async def _send_video_payload(
         self,
         jid: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         mimetype: str = "video/mp4",
         caption: str | None = None,
@@ -1495,15 +1618,17 @@ class _MessageMixin(_ClientContext):
         from ..proto import WAProto_pb2 as proto
 
         media_type = "gif" if gif_playback else "video"
-        enc = encrypt_media_bytes(data, media_type=media_type)
-        up = await self._upload_encrypted_media(
-            media_type=media_type, enc=enc, timeout_s=upload_timeout_s
+        enc, up = await self._encrypt_upload_source(
+            data, media_type=media_type, timeout_s=upload_timeout_s
         )
 
         if seconds is None:
-            dur = probe_mp4_duration_s(data)
-            if dur is not None:
-                seconds = max(int(dur + 0.5), 0)
+            seconds = await probe_duration(data)
+            if seconds is None:
+                probe_data = await self._small_media_bytes(data)
+                dur = probe_mp4_duration_s(probe_data) if probe_data is not None else None
+                if dur is not None:
+                    seconds = max(int(dur + 0.5), 0)
 
         msg = proto.Message()
         vm = msg.videoMessage
@@ -1549,14 +1674,14 @@ class _MessageMixin(_ClientContext):
     async def _send_sticker_payload(
         self,
         jid: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         mimetype: str = "image/webp",
         is_animated: bool | None = None,
         width: int | None = None,
         height: int | None = None,
         png_thumbnail: bytes | None = None,
-        audio_data: bytes | None = None,
+        audio_data: bytes | Path | None = None,
         audio_seconds: int | None = None,
         waveform: bytes | None = None,
         is_lottie: bool | None = None,
@@ -1580,14 +1705,16 @@ class _MessageMixin(_ClientContext):
         from ..proto import WAProto_pb2 as proto
 
         if width is None or height is None:
-            size = probe_webp_size(data)
+            probe_data = data if isinstance(data, bytes) else None
+            if probe_data is None and data.stat().st_size <= 2 * 1024 * 1024:
+                probe_data = await asyncio.to_thread(data.read_bytes)
+            size = probe_webp_size(probe_data) if probe_data is not None else None
             if size:
                 width = width or size[0]
                 height = height or size[1]
 
-        enc = encrypt_media_bytes(data, media_type="sticker")
-        up = await self._upload_encrypted_media(
-            media_type="sticker", enc=enc, timeout_s=upload_timeout_s
+        enc, up = await self._encrypt_upload_source(
+            data, media_type="sticker", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
@@ -1615,9 +1742,8 @@ class _MessageMixin(_ClientContext):
         if png_thumbnail is not None:
             sm.pngThumbnail = bytes(png_thumbnail)
         if audio_data is not None:
-            audio_enc = encrypt_media_bytes(audio_data, media_type="audio")
-            audio_up = await self._upload_encrypted_media(
-                media_type="audio", enc=audio_enc, timeout_s=upload_timeout_s
+            audio_enc, audio_up = await self._encrypt_upload_source(
+                audio_data, media_type="audio", timeout_s=upload_timeout_s
             )
             audio = sm.audioMessage
             audio.url = audio_up.media_url
@@ -2560,11 +2686,48 @@ class _MessageMixin(_ClientContext):
         ) as e:
             raise MediaUploadError(f"upload failed: {e}") from e
 
+    def _upload_media_post_file(
+        self, url: str, data: Path, *, timeout_s: float, origin: str = DEFAULT_ORIGIN
+    ) -> bytes:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise MediaUploadError("media upload URL must use HTTPS")
+        connection = http.client.HTTPSConnection(
+            parsed.hostname, parsed.port or 443, timeout=timeout_s
+        )
+        target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+        try:
+            connection.putrequest("POST", target)
+            connection.putheader("Host", parsed.netloc)
+            connection.putheader("Origin", origin)
+            connection.putheader("User-Agent", "pyleys/0.1")
+            connection.putheader("Content-Type", "application/octet-stream")
+            connection.putheader("Content-Length", str(data.stat().st_size))
+            connection.endheaders()
+            with data.open("rb") as stream:
+                while chunk := stream.read(64 * 1024):
+                    connection.send(chunk)
+            response = connection.getresponse()
+            body = response.read(1024 * 1024 + 1)
+            if len(body) > 1024 * 1024:
+                raise MediaUploadError("upload response exceeded 1 MiB")
+            if response.status < 200 or response.status >= 300:
+                raise MediaUploadError(
+                    f"upload http error {response.status}: {body[:200]!r}"
+                )
+            return body
+        except MediaUploadError:
+            raise
+        except (OSError, TimeoutError, http.client.HTTPException) as exc:
+            raise MediaUploadError(f"upload failed: {exc}") from exc
+        finally:
+            connection.close()
+
     async def _upload_encrypted_media(
         self,
         *,
         media_type: str,
-        enc: EncryptedMedia,
+        enc: EncryptedMedia | EncryptedMediaFile,
         timeout_s: float = 30.0,
     ) -> MediaUpload:
         """
@@ -2583,9 +2746,12 @@ class _MessageMixin(_ClientContext):
 
         for _attempt in range(2):
             for host in hosts:
+                enc_length = (
+                    enc.enc_length if isinstance(enc, EncryptedMediaFile) else len(enc.enc_bytes)
+                )
                 if (
                     host.max_content_length_bytes is not None
-                    and len(enc.enc_bytes) > host.max_content_length_bytes
+                    and enc_length > host.max_content_length_bytes
                 ):
                     continue
                 url = build_upload_url(
@@ -2595,12 +2761,20 @@ class _MessageMixin(_ClientContext):
                     file_enc_sha256=enc.file_enc_sha256,
                 )
                 try:
-                    body = await asyncio.to_thread(
-                        self._upload_media_post_bytes,
-                        url,
-                        enc.enc_bytes,
-                        timeout_s=timeout_s,
-                    )
+                    if isinstance(enc, EncryptedMediaFile):
+                        body = await asyncio.to_thread(
+                            self._upload_media_post_file,
+                            url,
+                            enc.enc_path,
+                            timeout_s=timeout_s,
+                        )
+                    else:
+                        body = await asyncio.to_thread(
+                            self._upload_media_post_bytes,
+                            url,
+                            enc.enc_bytes,
+                            timeout_s=timeout_s,
+                        )
                     parsed = parse_upload_response(body)
                     url_val = parsed.get("url")
                     dp_val = parsed.get("direct_path")
@@ -3101,7 +3275,12 @@ class _MessageMixin(_ClientContext):
                 ):
                     notif = inner.protocolMessage.historySyncNotification
                 if notif is not None:
-                    ensure_task(self._handle_history_sync(notif), name="pyleys.history_sync")
+                    self.socket.events.spawn(
+                        self._handle_history_sync(notif),
+                        listener="messaging-history.set",
+                        value=notif,
+                        name="pyleys.history_sync",
+                    )
 
                 # App state sync key share (store keys for future app-state sync).
                 prot = None
@@ -3119,4 +3298,4 @@ class _MessageMixin(_ClientContext):
                             "app_state.key_share_error", {"error": str(e)}
                         )
 
-            ensure_task(_decrypt_one(bytes(child.content), typ=enc_type), name="pyleys.decrypt.enc")
+            await _decrypt_one(bytes(child.content), typ=enc_type)

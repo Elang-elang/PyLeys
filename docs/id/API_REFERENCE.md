@@ -97,11 +97,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(phone_number)` setelah `connect()` berhasil membuka socket, lalu masukkan kode pada WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon. Method mengembalikan `None` tanpa meminta kode jika auth state sudah terdaftar atau memiliki identitas tertaut (`creds.me`).
-
-`await client.safety_request_pairing_code(phone_number)` adalah entry point
-berpenjagaan yang setara: kode hanya dikembalikan jika auth state belum
-terdaftar dan belum memiliki identitas tertaut.
+Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(phone_number)` setelah `connect()` berhasil membuka socket, lalu masukkan kode pada WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon. Berikan `safety=True` agar request dilewati jika auth state sudah terdaftar atau memiliki identitas tertaut (`creds.me`).
 
 ## Konfigurasi socket
 
@@ -110,7 +106,7 @@ terdaftar dan belum memiliki identitas tertaut.
 | Field | Default | Keterangan |
 | --- | --- | --- |
 | `ws_url` | URL WebSocket WhatsApp | Endpoint koneksi. |
-| `version` | versi protokol di source | Versi WhatsApp Web yang dilaporkan saat handshake. |
+| `version` | `"latest"` | Revision terbaru WhatsApp Web diambil dari `sw.js` pada koneksi pertama. Bisa diisi tuple versi eksplisit untuk mematok versi. |
 | `browser` | `Browsers.mac_os()` | Tuple `(sistem_operasi, nama_browser)`. |
 | `country_code` | `"US"` | Kode negara client. |
 | `connect_timeout_s` | `20.0` | Batas waktu tahap koneksi/handshake. |
@@ -122,6 +118,19 @@ terdaftar dan belum memiliki identitas tertaut.
 | `sync_full_history` | `True` | Pengaturan sync riwayat pada handshake. |
 | `verify_certificates` | `True` | Verifikasi sertifikat Noise. |
 | `headers` | `{}` | Header WebSocket tambahan. |
+
+Fetcher publik ini async dan mengembalikan tuple `(major, minor, revision)`:
+
+```python
+from pyleys import get_latest_version
+
+version = await get_latest_version()
+```
+
+Dengan default `version="latest"`, PyLeys mengambil revision saat `connect()` pertama kali
+dan memakai hasilnya kembali untuk reconnect pada socket tersebut. Pengambilan membutuhkan
+akses internet ke `web.whatsapp.com/sw.js`. Untuk koneksi offline atau versi yang dipatok,
+berikan tuple eksplisit, misalnya `SocketConfig(version=(2, 3000, revision))`.
 
 Gunakan helper `Browsers` untuk tuple browser yang valid:
 
@@ -292,14 +301,14 @@ async for batch in messages:
 
 Gunakan API ini hanya jika aplikasi perlu mengelompokkan perubahan state; listener `on()` cukup untuk kebanyakan bot.
 
-Kegagalan listener aplikasi dan processor dilaporkan sebagai `EventEmitterError` melalui `error` dan event bertingkat yang sesuai, lalu dispatch berlanjut. Kegagalan internal protocol handler dilaporkan dengan cara yang sama lalu dilempar ulang agar perilaku kegagalan pemrosesan protokol tetap terjaga. Contohnya, handler `messages.upsert` yang gagal mengirim event `error`, `error.messages`, dan `error.messages.upsert` dengan payload yang sama. Jika handler error ikut gagal, exception diteruskan ke exception handler event loop asyncio.
+Kegagalan listener aplikasi dan processor dilaporkan sebagai `EventError` melalui `error` dan event bertingkat yang sesuai, lalu dispatch berlanjut. Kegagalan internal protocol handler dilaporkan dengan cara yang sama lalu dilempar ulang agar perilaku kegagalan pemrosesan protokol tetap terjaga. Contohnya, handler `messages.upsert` yang gagal mengirim event `error`, `error.messages`, dan `error.messages.upsert` dengan payload yang sama. Jika handler error ikut gagal, exception diteruskan ke exception handler event loop asyncio.
 
 ```python
-from pyleys import EventEmitterError
+from pyleys import EventError
 
 
 @client.on("error.messages.upsert")
-def on_message_handler_error(failure: EventEmitterError) -> None:
+def on_message_handler_error(failure: EventError) -> None:
     print(failure.listener, failure.value, failure.error)
 ```
 
@@ -386,7 +395,9 @@ message = proto.Message(conversation="Protobuf yang sudah disiapkan")
 await client.relay_message(jid, message, wait_ack=True)
 ```
 
-Field sticker `creator`, `name_pack`, `pack_id`, dan `emojis` ditulis ke data paket EXIF WebP. `is_lottie`, `accessibility_label`, dan `ai_creator` diisi pada field protobuf sticker.
+Field sticker `creator`, `name_pack`, `pack_id`, dan `emojis` ditulis ke data paket EXIF WebP. Pengeditan metadata ini memuat file sticker ke memori dan dibatasi untuk file lokal hingga 8 MiB. `is_lottie`, `accessibility_label`, dan `ai_creator` diisi pada field protobuf sticker.
+
+Input media diproses melalui file sementara, dienkripsi, lalu diunggah per chunk dengan buffer terbatas. Jika `ffmpeg` dan `ffprobe` tersedia pada `PATH`, PyLeys menormalkan gambar ke JPEG, voice note dan audio stiker ke OGG/Opus, video ke MP4, serta stiker raster ke WebP. Stiker Lottie diteruskan tanpa konversi. Jika FFmpeg tidak tersedia, perilaku lama dipertahankan; jika toolchain tersedia tetapi konversi yang diperlukan gagal, `MediaConversionError` dilempar dan pesan tidak diunggah. Waveform voice note dan audio stiker dibuat otomatis jika memungkinkan. Audio biasa dan dokumen mengikuti format input. Unduhan media tidak memakai FFmpeg.
 
 ### Message builder
 
@@ -409,6 +420,13 @@ payload = MessageBuilder.image(
     Path("photo.jpg"),
     caption="Foto",
     quoted=incoming,
+)
+await client.send_message(jid, payload)
+
+payload = MessageBuilder.sticker(
+    Path("sticker.webp"),
+    audio=Path("sticker-audio.ogg"),
+    seconds=2,
 )
 await client.send_message(jid, payload)
 ```
@@ -838,7 +856,7 @@ Tipe utama yang diekspor dari `pyleys`:
 | `MessageContent`, `SendOptions` | TypedDict payload `send_message()` dan opsi. |
 | `ButtonsSpec`, `CarouselSpec`, `ListSpec`, `NativeFlowSpec`, `TemplateButtonsSpec`, `RichHtmlSpec`, `RichResponseSpec` | Bentuk payload untuk pesan interaktif dan Rich Response. |
 | `MessageUpsert`, `WAMessage`, `WAMessageKey` | Model pesan dan identitasnya. |
-| `DecryptedMessage`, `EventHandler`, `EventEmitterError` | Payload event, typing handler, dan data kegagalan listener. |
+| `DecryptedMessage`, `EventHandler`, `EventError` | Payload event, typing handler, dan data kegagalan listener. |
 | `ConnectionUpdate` | Perubahan koneksi/pairing. |
 | `GroupMetadata`, `GroupParticipant` | Metadata grup. |
 | `CommunityMetadata`, `CommunityGroups`, `CommunityGroup`, `CommunityParticipant` | Metadata komunitas. |
@@ -873,7 +891,7 @@ Kredensial dan helper auth tingkat lebih rendah berada di modul `pyleys.auth`; p
 
 | Kelompok | Method publik |
 | --- | --- |
-| Koneksi | `connect()`, `request_pairing_code(phone_number) -> str | None`, `safety_request_pairing_code(phone_number) -> str | None`, `disconnect()` |
+| Koneksi | `connect()`, `request_pairing_code(phone_number, *, safety=False) -> str | None`, `disconnect()` |
 | Event | `on(event, listener)`, `once(event, listener)`, `off(event, listener)`, `remove_all_listeners(event=None)`, `wait_for(event, *, predicate=None, timeout_s=None)`, `iter_messages()` |
 | Buffer event | `buffer()`, `await flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
 | Kontak dan grup | `get_contact(jid)`, `get_display_name(jid)`, `resolve_group_name(jid)` |
@@ -901,7 +919,7 @@ Exception spesifik berada di `pyleys.exceptions`:
 | `ProtocolError`, `DecodeError`, `EncodeError` | Kegagalan protokol dan decode/encode binary node. |
 | `AuthError` | Load/save autentikasi. |
 | `MessageError`, `SendRejectedError` | Kegagalan pesan; penolakan server menyediakan `code` dan `ack_attrs`. |
-| `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError` | Kegagalan upload, download/dekripsi, atau retry media. |
+| `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError`, `MediaConversionError` | Kegagalan upload, download/dekripsi, retry, atau konversi FFmpeg. |
 | `SignalError`, `AppStateError` | Kegagalan pemrosesan Signal atau app-state; keduanya mewarisi `PyLeysError`. |
 
 Validasi payload juga dapat mengangkat `TypeError` atau `ValueError` sebelum request dikirim.

@@ -8,7 +8,7 @@ import pytest
 
 from pyleys.auth.state import AuthenticationState
 from pyleys.auth.utils import init_auth_creds
-from pyleys.exceptions import TransportError
+from pyleys.exceptions import HandshakeError, TransportError
 from pyleys.socket import ConnectionUpdate, SocketConfig, WASocket
 
 
@@ -32,6 +32,29 @@ class FailingTransport:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class IdleTransport:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def connect(self) -> None:
+        return None
+
+    async def recv(self) -> bytes:
+        await asyncio.Future()
+        return b""
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class LeaseKeyStore(MemoryKeyStore):
+    def __init__(self) -> None:
+        self.released = False
+
+    async def release_exclusive(self) -> None:
+        self.released = True
 
 
 @pytest.mark.asyncio
@@ -83,3 +106,41 @@ async def test_unexpected_close_retries_until_connection_succeeds() -> None:
 
     assert attempts == 2
     assert socket._closed is False
+
+
+@pytest.mark.asyncio
+async def test_handshake_failure_closes_transport_and_resets_socket() -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    socket = WASocket(config=SocketConfig(version=(2, 3000, 1)), auth=auth)
+    transport = IdleTransport()
+    cast(Any, socket)._transport = transport
+
+    async def fail_handshake() -> None:
+        raise HandshakeError("bad server hello")
+
+    cast(Any, socket)._validate_connection = fail_handshake
+    with pytest.raises(HandshakeError, match="bad server hello"):
+        await socket.connect()
+
+    assert transport.closed is True
+    assert socket._closed is True
+    assert socket._recv_task is None
+    assert socket._noise is None
+
+
+@pytest.mark.asyncio
+async def test_final_close_releases_auth_lease_when_transport_close_fails() -> None:
+    keys = LeaseKeyStore()
+    socket = WASocket(
+        config=SocketConfig(auto_reconnect=False),
+        auth=AuthenticationState(creds=init_auth_creds(), keys=keys),
+    )
+
+    async def fail_close() -> None:
+        raise OSError("transport close failed")
+
+    cast(Any, socket._transport).close = fail_close
+    with pytest.raises(OSError, match="transport close failed"):
+        await socket.close()
+
+    assert keys.released

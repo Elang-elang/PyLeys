@@ -4,10 +4,10 @@ import asyncio
 import contextlib
 import dataclasses
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from typing import Any, ParamSpec, TypeVar
 
-from ..types import EventEmitterError
+from ..types import EventError
 
 Listener = Callable[..., Awaitable[None] | None]
 EventBatch = dict[str, Any]
@@ -136,6 +136,27 @@ class AsyncEventEmitter:
                 self._processors.remove(handler)
 
         return remove
+
+    def spawn(
+        self,
+        coro: Coroutine[Any, Any, Any],
+        *,
+        listener: str,
+        value: object,
+        name: str | None = None,
+    ) -> asyncio.Task[None]:
+        """Run background work and report failures through the error event tree."""
+
+        async def run() -> None:
+            try:
+                await coro
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                await self._report_listener_error(listener, value, exc)
+
+        task = asyncio.create_task(run(), name=name)
+        return task
 
     def buffer(self) -> None:
         self._buffer_depth += 1
@@ -287,7 +308,7 @@ class AsyncEventEmitter:
                 {"message": "PyLeys error event handler failed", "exception": error}
             )
             return
-        payload = EventEmitterError(listener=event, value=value, error=error)
+        payload = EventError(listener=event, value=value, error=error)
         parts = event.split(".")
         error_events = ["error"]
         error_events.extend(
@@ -295,6 +316,10 @@ class AsyncEventEmitter:
         )
         for error_event in error_events:
             await self._dispatch_public(error_event, (payload,), {})
+
+    async def report_error(self, event: str, value: object, error: Exception) -> None:
+        """Report a background failure using the same hierarchy as listener errors."""
+        await self._report_listener_error(event, value, error)
 
     async def wait_for(
         self,

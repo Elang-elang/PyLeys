@@ -97,11 +97,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-For phone-number pairing, call `await client.request_pairing_code(phone_number)` after `connect()` has opened the socket, then enter the code in WhatsApp → Linked devices → Link with phone number. It returns `None` without requesting a code if the auth state is already registered or has a linked identity (`creds.me`).
-
-`await client.safety_request_pairing_code(phone_number)` is an equivalent
-guarded entry point: it returns a code only when the auth state is unregistered
-and has no linked identity.
+For phone-number pairing, call `await client.request_pairing_code(phone_number)` after `connect()` has opened the socket, then enter the code in WhatsApp → Linked devices → Link with phone number. Pass `safety=True` to skip the request when the auth state is already registered or has a linked identity (`creds.me`).
 
 ## Socket configuration
 
@@ -110,7 +106,7 @@ and has no linked identity.
 | Field | Default | Description |
 | --- | --- | --- |
 | `ws_url` | WhatsApp WebSocket URL | Connection endpoint. |
-| `version` | protocol version in source | WhatsApp Web version reported during handshake. |
+| `version` | `"latest"` | Fetches the current WhatsApp Web revision from `sw.js` on first connect. May be set to an explicit version tuple to pin a version. |
 | `browser` | `Browsers.mac_os()` | `(operating_system, browser_name)` tuple. |
 | `country_code` | `"US"` | Client country code. |
 | `connect_timeout_s` | `20.0` | Connection/handshake timeout. |
@@ -122,6 +118,19 @@ and has no linked identity.
 | `sync_full_history` | `True` | History sync setting used during handshake. |
 | `verify_certificates` | `True` | Verify Noise certificates. |
 | `headers` | `{}` | Additional WebSocket headers. |
+
+The public version fetcher is async and returns a `(major, minor, revision)` tuple:
+
+```python
+from pyleys import get_latest_version
+
+version = await get_latest_version()
+```
+
+With the default `version="latest"`, PyLeys fetches the revision during the first
+`connect()` and reuses it for reconnects on that socket. Fetching requires internet
+access to `web.whatsapp.com/sw.js`. For offline use or a pinned version, pass an explicit
+tuple such as `SocketConfig(version=(2, 3000, revision))`.
 
 Use the `Browsers` helpers to produce valid browser tuples:
 
@@ -292,14 +301,14 @@ async for batch in messages:
 
 Use these APIs only when an application needs state-change batching; `on()` listeners are enough for most bots.
 
-Application listener and processor failures are reported as `EventEmitterError` through `error` and the matching hierarchical event, then dispatch continues. A failing internal protocol handler is reported the same way and then re-raised so protocol processing retains its failure behavior. For example, a failing `messages.upsert` handler emits `error`, `error.messages`, and `error.messages.upsert` with the same payload. A failing error handler is sent to the asyncio loop exception handler.
+Application listener and processor failures are reported as `EventError` through `error` and the matching hierarchical event, then dispatch continues. A failing internal protocol handler is reported the same way and then re-raised so protocol processing retains its failure behavior. For example, a failing `messages.upsert` handler emits `error`, `error.messages`, and `error.messages.upsert` with the same payload. A failing error handler is sent to the asyncio loop exception handler.
 
 ```python
-from pyleys import EventEmitterError
+from pyleys import EventError
 
 
 @client.on("error.messages.upsert")
-def on_message_handler_error(failure: EventEmitterError) -> None:
+def on_message_handler_error(failure: EventError) -> None:
     print(failure.listener, failure.value, failure.error)
 ```
 
@@ -384,7 +393,9 @@ message = proto.Message(conversation="Prepared protobuf")
 await client.relay_message(jid, message, wait_ack=True)
 ```
 
-Sticker `creator`, `name_pack`, `pack_id`, and `emojis` are written to the WebP EXIF pack data. `is_lottie`, `accessibility_label`, and `ai_creator` map to their sticker protobuf fields.
+Sticker `creator`, `name_pack`, `pack_id`, and `emojis` are written to the WebP EXIF pack data. This metadata edit buffers the sticker and is limited to local files up to 8 MiB. `is_lottie`, `accessibility_label`, and `ai_creator` map to their sticker protobuf fields.
+
+Media inputs are staged and encrypted to temporary files, then uploaded in bounded chunks. If both `ffmpeg` and `ffprobe` are on `PATH`, PyLeys normalizes images to JPEG, voice notes and sticker audio to OGG/Opus, videos to MP4, and raster stickers to WebP. Lottie stickers are passed through. Missing FFmpeg keeps the existing behavior; when the toolchain is present but a required conversion fails, `MediaConversionError` is raised and the message is not uploaded. Missing waveforms are generated for voice notes and sticker audio when possible. Ordinary audio and documents keep their input format. Media downloads never invoke FFmpeg.
 
 ### Message builder
 
@@ -407,6 +418,13 @@ payload = MessageBuilder.image(
     Path("photo.jpg"),
     caption="Photo",
     quoted=incoming,
+)
+await client.send_message(jid, payload)
+
+payload = MessageBuilder.sticker(
+    Path("sticker.webp"),
+    audio=Path("sticker-audio.ogg"),
+    seconds=2,
 )
 await client.send_message(jid, payload)
 ```
@@ -898,7 +916,7 @@ Main types exported from `pyleys`:
 | `MessageContent`, `SendOptions` | TypedDict for the `send_message()` payload and options. |
 | `ButtonsSpec`, `CarouselSpec`, `ListSpec`, `NativeFlowSpec`, `TemplateButtonsSpec`, `RichHtmlSpec`, `RichResponseSpec` | Interactive and Rich Response payload shapes. |
 | `MessageUpsert`, `WAMessage`, `WAMessageKey` | Message models and identity. |
-| `DecryptedMessage`, `EventHandler`, `EventEmitterError` | Event payloads, handler typing, and listener failure data. |
+| `DecryptedMessage`, `EventHandler`, `EventError` | Event payloads, handler typing, and listener failure data. |
 | `ConnectionUpdate` | Connection/pairing changes. |
 | `GroupMetadata`, `GroupParticipant` | Group metadata. |
 | `CommunityMetadata`, `CommunityGroups`, `CommunityGroup`, `CommunityParticipant` | Community metadata. |
@@ -937,7 +955,7 @@ and types through `py.typed`.
 
 | Group | Public methods |
 | --- | --- |
-| Connection | `connect()`, `request_pairing_code(phone_number) -> str | None`, `safety_request_pairing_code(phone_number) -> str | None`, `disconnect()` |
+| Connection | `connect()`, `request_pairing_code(phone_number, *, safety=False) -> str | None`, `disconnect()` |
 | Events | `on(event, listener)`, `once(event, listener)`, `off(event, listener)`, `remove_all_listeners(event=None)`, `wait_for(event, *, predicate=None, timeout_s=None)`, `iter_messages()` |
 | Event buffering | `buffer()`, `await flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
 | Contacts and groups | `get_contact(jid)`, `get_display_name(jid)`, `resolve_group_name(jid)` |
@@ -967,7 +985,7 @@ Specific exceptions live in `pyleys.exceptions`:
 | `ProtocolError`, `DecodeError`, `EncodeError` | Protocol and binary-node decode/encode failures. |
 | `AuthError` | Auth load/save failure. |
 | `MessageError`, `SendRejectedError` | Message failure; server rejection exposes `code` and `ack_attrs`. |
-| `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError` | Media upload, download/decrypt, or retry failure. |
+| `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError`, `MediaConversionError` | Media upload, download/decrypt, retry, or FFmpeg conversion failure. |
 | `SignalError`, `AppStateError` | Signal or app-state processing failure; both inherit `PyLeysError`. |
 
 Payload validation can also raise `TypeError` or `ValueError` before a request is sent.

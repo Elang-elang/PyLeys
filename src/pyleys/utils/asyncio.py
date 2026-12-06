@@ -12,7 +12,7 @@ async def promise_timeout(timeout_s: float, coro: Awaitable[T]) -> T:
     return await asyncio.wait_for(coro, timeout=timeout_s)
 
 
-async def cancel_suppress(task: asyncio.Task[object] | None) -> None:
+async def cancel_suppress(task: asyncio.Task[Any] | None) -> None:
     if not task:
         return
     # Never cancel/await the current task: doing so can deadlock or raise

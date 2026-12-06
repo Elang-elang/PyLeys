@@ -22,6 +22,7 @@ from .exceptions import (
     DecodeError,
     EncodeError,
     HandshakeError,
+    MediaConversionError,
     MediaDownloadError,
     MediaError,
     MediaRetryError,
@@ -46,13 +47,14 @@ from .socket import (
     MediaConnInfo,
     MediaHost,
     SocketConfig,
+    get_latest_version,
 )
 from .store import ChatInfo, ContactInfo, MessageInfo, SQLiteStore
 from .types import (
     ButtonsSpec,
     CarouselSpec,
     DecryptedMessage,
-    EventEmitterError,
+    EventError,
     EventHandler,
     EventInviteContent,
     EventInviteSpec,
@@ -100,7 +102,7 @@ __all__ = [
     "DecodeError",
     "DecryptedMessage",
     "EncodeError",
-    "EventEmitterError",
+    "EventError",
     "EventHandler",
     "EventInviteContent",
     "EventInviteSpec",
@@ -111,6 +113,7 @@ __all__ = [
     "HandshakeError",
     "ListSpec",
     "MediaConnInfo",
+    "MediaConversionError",
     "MediaDownloadError",
     "MediaError",
     "MediaHost",
@@ -151,7 +154,8 @@ __all__ = [
     "WAMessage",
     "WAMessageKey",
     "WhatsAppClient",
+    "get_latest_version",
     "make_wa_client",
 ]
 
-__version__ = "0.1.0a3"
+__version__ = "0.1.5b0"

@@ -61,7 +61,8 @@ Yang sudah berfungsi:
 
 Batasan penting:
 
-- Thumbnail media dan waveform tidak dibuat otomatis; kirim `jpeg_thumbnail` atau `waveform` bila perlu
+- Waveform voice note dan audio stiker yang kosong dibuat jika FFmpeg tersedia; thumbnail video tetap perlu diberikan dengan `jpeg_thumbnail`
+- FFmpeg dan ffprobe adalah tool eksternal opsional untuk normalisasi media keluar; tanpa keduanya, PyLeys mempertahankan penanganan input saat ini
 - Sinkronisasi app state bersifat best-effort dan bergantung pada key dari ponsel utama
 - Riwayat chat memerlukan permintaan per-chat dengan anchor; ekspor seluruh riwayat dinonaktifkan
 - Rich HTML/Rich Response memakai format internal WhatsApp dan **may not work on some devices or WhatsApp versions**

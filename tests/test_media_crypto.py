@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 
 import pytest
 
@@ -11,6 +12,7 @@ from pyleys.media import (
     encrypt_media_bytes,
 )
 from pyleys.media import core as media_core
+from pyleys.media.core import encrypt_media_file
 from pyleys.messages.wa_message import extract_message_text
 from pyleys.proto import WAProto_pb2 as proto
 
@@ -35,6 +37,25 @@ def test_encrypt_decrypt_media_roundtrip_with_mac_validation() -> None:
             tampered, media_key=enc.media_key, media_type="image", validate_mac=True
         )
 
+
+def test_file_backed_media_encryption_roundtrips_and_hashes(tmp_path) -> None:
+    plaintext = (b"file-backed audio" * 20_000) + b"!"
+    source = tmp_path / "source.bin"
+    source.write_bytes(plaintext)
+    encrypted = encrypt_media_file(source, media_type="audio")
+    try:
+        enc_bytes = encrypted.enc_path.read_bytes()
+        assert encrypted.file_length == len(plaintext)
+        assert encrypted.file_sha256 == hashlib.sha256(plaintext).digest()
+        assert encrypted.file_enc_sha256 == hashlib.sha256(enc_bytes).digest()
+        assert decrypt_media_bytes(
+            enc_bytes, media_key=encrypted.media_key, media_type="audio"
+        ) == plaintext
+    finally:
+        encrypted.enc_path.unlink(missing_ok=True)
+
+
+def test_media_type_document_remains_supported() -> None:
     enc_doc = encrypt_media_bytes(b"%PDF-1.7\n...", media_type="document")
     out_doc = decrypt_media_bytes(
         enc_doc.enc_bytes, media_key=enc_doc.media_key, media_type="document", validate_mac=True

@@ -14,7 +14,7 @@ from ..signal import SignalRepository
 from ..socket import ConnectionUpdate, SocketConfig, WASocket
 from ..store import ChatInfo, ContactInfo, InMemoryStore, MessageInfo, SQLiteStore
 from ..types import DecryptedMessage, EventHandler, MediaUpdate
-from ..utils.asyncio import ensure_task
+from ..utils.asyncio import cancel_suppress
 from ..utils.events import Listener
 from ..wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from ..wabinary.types import BinaryNode
@@ -42,6 +42,8 @@ class _ClientCore(_ClientContext):
         self.auth = auth
         self._app_state_lock = asyncio.Lock()
         self._app_patch_lock = asyncio.Lock()
+        self._message_queue: asyncio.Queue[BinaryNode | None] = asyncio.Queue(maxsize=64)
+        self._message_worker: asyncio.Task[None] | None = None
         # Best-effort alternate-JID mapping (PN <-> LID) for decrypt/send fallbacks.
         # Keys/values are normalized user JIDs (no device).
         self._jid_alt: dict[str, str] = {}
@@ -107,27 +109,39 @@ class _ClientCore(_ClientContext):
         """Connect and authenticate the WebSocket using the loaded auth state."""
         await self.socket.connect()
 
-    async def request_pairing_code(self, phone_number: str) -> str | None:
+    async def request_pairing_code(self, phone_number: str, /, *, safety: bool = False) -> str | None:
         """Request a linked-device pairing code for an international phone number.
 
         Call after ``connect()``. The returned code is entered in WhatsApp's
         linked-device flow. Returns `None` when the auth state is already linked.
         """
-        if self.auth.creds.registered or self.auth.creds.me is not None:
-            return None
+        if safety:
+            return await self._safety_request_pairing_code(phone_number)
         return await self.socket.request_pairing_code(phone_number)
 
-    async def safety_request_pairing_code(self, phone_number: str) -> str | None:
+    async def _safety_request_pairing_code(self, phone_number: str, /) -> str | None:
         """Request a linked-device pairing code for an international phone number.
 
         Call after ``connect()``. Returns a code only for a fresh, unlinked auth state.
         """
-
-        return await self.request_pairing_code(phone_number)
+        if self.auth.creds.registered or self.auth.creds.me is not None:
+            return None
+        return await self.socket.request_pairing_code(phone_number)
 
     async def disconnect(self) -> None:
         """Close the WebSocket and stop background connection tasks."""
-        await self.socket.close()
+        try:
+            await self.socket.close()
+        finally:
+            await cancel_suppress(self._message_worker)
+            self._message_worker = None
+            while True:
+                try:
+                    self._message_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                else:
+                    self._message_queue.task_done()
 
     @overload
     def on(
@@ -388,8 +402,29 @@ class _ClientCore(_ClientContext):
             if pn_jid and lid_jid:
                 self._remember_jid_mapping(pn_jid, lid_jid)
 
-    def _schedule_message_stanza(self, stanza: BinaryNode) -> None:
-        ensure_task(self._on_message_stanza(stanza), name="pyleys.process_message_stanza")
+    async def _schedule_message_stanza(self, stanza: BinaryNode) -> None:
+        if self._message_worker is None or self._message_worker.done():
+            self._message_worker = self.socket.events.spawn(
+                self._message_worker_loop(),
+                listener="messages.upsert",
+                value=None,
+                name="pyleys.message_worker",
+            )
+        await self._message_queue.put(stanza)
+
+    async def _message_worker_loop(self) -> None:
+        while True:
+            stanza = await self._message_queue.get()
+            try:
+                if stanza is None:
+                    return
+                await self._on_message_stanza(stanza)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                await self.socket.events.report_error("messages.upsert", stanza, exc)
+            finally:
+                self._message_queue.task_done()
 
     def _remember_jid_mapping(self, a: str, b: str) -> None:
         a_norm = jid_normalized_user(a) or a

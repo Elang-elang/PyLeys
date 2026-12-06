@@ -267,9 +267,9 @@ class _BusinessMixin(_ClientContext):
                 raise RuntimeError("not authenticated")
             jid = me.id
         query_content = [
-            BinaryNode(tag="limit", attrs={}, content=str(limit)),
-            BinaryNode(tag="width", attrs={}, content="100"),
-            BinaryNode(tag="height", attrs={}, content="100"),
+            BinaryNode(tag="limit", attrs={}, content=str(limit).encode()),
+            BinaryNode(tag="width", attrs={}, content=b"100"),
+            BinaryNode(tag="height", attrs={}, content=b"100"),
         ]
         if cursor:
             query_content.append(BinaryNode(tag="after", attrs={}, content=cursor))
@@ -310,10 +310,12 @@ class _BusinessMixin(_ClientContext):
                         tag="collections",
                         attrs={"biz_jid": jid_normalized_user(jid)},
                         content=[
-                            BinaryNode(tag="collection_limit", attrs={}, content=str(limit)),
-                            BinaryNode(tag="item_limit", attrs={}, content=str(limit)),
-                            BinaryNode(tag="width", attrs={}, content="100"),
-                            BinaryNode(tag="height", attrs={}, content="100"),
+                            BinaryNode(
+                                tag="collection_limit", attrs={}, content=str(limit).encode()
+                            ),
+                            BinaryNode(tag="item_limit", attrs={}, content=str(limit).encode()),
+                            BinaryNode(tag="width", attrs={}, content=b"100"),
+                            BinaryNode(tag="height", attrs={}, content=b"100"),
                         ],
                     )
                 ],

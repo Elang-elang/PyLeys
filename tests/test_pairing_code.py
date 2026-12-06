@@ -6,12 +6,15 @@ from typing import Any, cast
 
 import pytest
 
+from pyleys.auth.creds import Contact
 from pyleys.auth.state import AuthenticationState
 from pyleys.auth.utils import init_auth_creds
+from pyleys.client.core import _ClientCore
 from pyleys.connection.handshake import build_login_payload, build_registration_payload
 from pyleys.crypto.hkdf import derive_pairing_code_key
 from pyleys.proto import WAProto_pb2 as proto
 from pyleys.socket import SocketConfig, WASocket
+from pyleys.socket import socket as socket_module
 from pyleys.socket.socket import _child
 from pyleys.utils.bytes import Crockford32
 from pyleys.wabinary.types import BinaryNode
@@ -113,6 +116,76 @@ async def test_request_pairing_code_returns_none_when_auth_is_not_new(
 
     assert await socket.request_pairing_code("not-a-phone") is None
     assert auth.creds.pairing_code is None
+
+
+@pytest.mark.asyncio
+async def test_client_pairing_safety_option_awaits_guarded_request() -> None:
+    class FakeClient:
+        def __init__(self) -> None:
+            self.auth = type(
+                "Auth",
+                (),
+                {"creds": type("Creds", (), {"registered": True, "me": object()})()},
+            )()
+            self.socket = type("Socket", (), {"request_pairing_code": self.request_raw})()
+            self.safety_called = False
+
+        async def request_raw(self, _phone_number: str) -> str:
+            return "unsafe-code"
+
+        async def _safety_request_pairing_code(self, _phone_number: str) -> str | None:
+            self.safety_called = True
+            return None
+
+    client = FakeClient()
+    assert await _ClientCore.request_pairing_code(client, "6285", safety=True) is None
+    assert client.safety_called
+
+
+@pytest.mark.asyncio
+async def test_companion_finish_does_not_mark_auth_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    auth.creds.pairing_code = "111H51R5"
+    auth.creds.me = Contact(id="6285@s.whatsapp.net")
+    socket = WASocket(config=SocketConfig(), auth=auth)
+
+    class FakeCurve:
+        def shared_key(self, _private: bytes, _public: bytes) -> bytes:
+            return bytes(32)
+
+    cast(Any, socket)._curve = FakeCurve()
+    monkeypatch.setattr(socket_module, "aes_decrypt_ctr", lambda *_args, **_kwargs: bytes(32))
+    monkeypatch.setattr(socket_module, "aes_encrypt_gcm", lambda *_args, **_kwargs: bytes(48))
+
+    async def accept_finish(_node: BinaryNode, **_kwargs: object) -> BinaryNode:
+        return BinaryNode(tag="iq", attrs={"type": "result"})
+
+    cast(Any, socket).query = accept_finish
+    notification = BinaryNode(
+        tag="notification",
+        attrs={"type": "link_code_companion_reg"},
+        content=[
+            BinaryNode(
+                tag="link_code_companion_reg",
+                attrs={},
+                content=[
+                    BinaryNode(tag="link_code_pairing_ref", attrs={}, content=b"ref"),
+                    BinaryNode(tag="primary_identity_pub", attrs={}, content=bytes(32)),
+                    BinaryNode(
+                        tag="link_code_pairing_wrapped_primary_ephemeral_pub",
+                        attrs={},
+                        content=bytes(80),
+                    ),
+                ],
+            )
+        ],
+    )
+
+    await socket._complete_link_code_notification(notification)
+
+    assert auth.creds.registered is False
 
 
 @pytest.mark.asyncio

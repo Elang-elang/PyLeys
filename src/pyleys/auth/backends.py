@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+import tempfile
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import asdict
@@ -12,6 +13,7 @@ from typing import Any
 from ..exceptions import AuthError
 from ..utils import json as bufferjson
 from .creds import AuthenticationCreds
+from .lease import AuthLease
 from .serde import creds_from_dict
 from .state import SignalKeyStore
 from .utils import init_auth_creds
@@ -22,6 +24,7 @@ _SINGLE_FILE_LOCKS: dict[Path, asyncio.Lock] = {}
 class _SingleFileDocument:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path).expanduser().resolve()
+        self.lease = AuthLease(self.path)
         lock = _SINGLE_FILE_LOCKS.get(self.path)
         if lock is None:
             lock = asyncio.Lock()
@@ -41,15 +44,21 @@ class _SingleFileDocument:
 
     async def write(self, value: dict[str, Any]) -> None:
         await asyncio.to_thread(self.path.parent.mkdir, parents=True, exist_ok=True, mode=0o700)
-        temp_path = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
         data = bufferjson.dumps(value, indent=2)
 
         def write_private() -> None:
-            fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                stream.write(data)
-            os.replace(temp_path, self.path)
-            os.chmod(self.path, 0o600)
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent
+            )
+            temp_path = Path(temp_name)
+            try:
+                os.chmod(temp_path, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    stream.write(data)
+                os.replace(temp_path, self.path)
+                os.chmod(self.path, 0o600)
+            finally:
+                temp_path.unlink(missing_ok=True)
 
         await asyncio.to_thread(write_private)
 
@@ -57,6 +66,12 @@ class _SingleFileDocument:
 class SingleFileKeyStore:
     def __init__(self, document: _SingleFileDocument) -> None:
         self._document = document
+
+    async def acquire_exclusive(self) -> None:
+        await self._document.lease.acquire()
+
+    async def release_exclusive(self) -> None:
+        await self._document.lease.release()
 
     async def get(self, key_type: str, ids: list[str]) -> dict[str, Any]:
         async with self._document.lock:
@@ -149,6 +164,13 @@ class SQLiteKeyStore:
     def __init__(self, path: Path, lock: asyncio.Lock) -> None:
         self._path = path
         self._lock = lock
+        self._lease = AuthLease(path)
+
+    async def acquire_exclusive(self) -> None:
+        await self._lease.acquire()
+
+    async def release_exclusive(self) -> None:
+        await self._lease.release()
 
     async def get(self, key_type: str, ids: list[str]) -> dict[str, Any]:
         async with self._lock:

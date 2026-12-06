@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 from ..exceptions import AuthError
 from ..utils import json as bufferjson
 from .creds import AuthenticationCreds
+from .lease import AuthLease
 from .serde import creds_from_dict
 from .state import SignalKeyStore
 from .utils import init_auth_creds
@@ -36,12 +38,18 @@ async def _read_text(path: Path) -> str:
 
 async def _write_text(path: Path, data: str) -> None:
     def write_private() -> None:
-        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(data)
-        os.replace(temp, path)
-        os.chmod(path, 0o600)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        )
+        temp = Path(temp_name)
+        try:
+            os.chmod(temp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(data)
+            os.replace(temp, path)
+            os.chmod(path, 0o600)
+        finally:
+            temp.unlink(missing_ok=True)
 
     await asyncio.to_thread(write_private)
 
@@ -53,6 +61,13 @@ async def _unlink(path: Path) -> None:
 class MultiFileKeyStore:
     def __init__(self, folder: Path) -> None:
         self._folder = folder
+        self._lease = AuthLease(folder / "creds.json")
+
+    async def acquire_exclusive(self) -> None:
+        await self._lease.acquire()
+
+    async def release_exclusive(self) -> None:
+        await self._lease.release()
 
     async def get(self, key_type: str, ids: list[str]) -> dict[str, Any]:
         out: dict[str, Any] = {}

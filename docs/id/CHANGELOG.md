@@ -9,12 +9,28 @@ Semua perubahan penting pada PyLeys dicatat di sini. Format mengikuti
 [Keep a Changelog](https://keepachangelog.com/), dan versioning mengikuti
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.5b0] - 2026-12-06
+
+### Ditambahkan
+
+- `get_latest_version()` mengambil versi WhatsApp Web terbaru dari `sw.js`; `SocketConfig.version` kini menyelesaikan nilai `"latest"` pada koneksi pertama.
+- `EventError` menggantikan nama publik lama `EventEmitterError`.
+- Normalisasi media dan pembuatan waveform opsional berbasis FFmpeg; kegagalan tool menghasilkan `MediaConversionError`.
+
+### Diubah
+
+- Metadata paket kini menyatakan PyLeys berstatus Beta.
+- `MessageBuilder.sticker()` kini menerima field audio stiker; builder terpisah `sticker_audio()` dihapus.
+- Pemrosesan pesan masuk dibatasi dan memberi backpressure; kegagalan task background dilaporkan melalui event error bertingkat.
+- Handshake gagal kini mereset socket parsial, auth persisten memakai lease eksklusif lintas proses, dan file auth ditulis melalui file sementara acak yang eksklusif.
+- Path media keluar diproses, dienkripsi, dan diunggah per chunk melalui file sementara. Normalisasi FFmpeg opsional; perilaku unduhan tetap sama.
+
 ## [0.1.0a3] - 2026-11-30
 
 ### Diubah
 
 - Constructor auth kini konsisten menggunakan `config=`, dan mixin client mengimpor dependency yang diperlukan tanpa import bag bersama.
-- Kegagalan listener memakai event bertingkat `error.*` dengan payload `EventEmitterError`; kegagalan internal protocol handler dilaporkan sebelum dilempar ulang.
+- Kegagalan listener memakai event bertingkat `error.*` dengan payload `EventError`; kegagalan internal protocol handler dilaporkan sebelum dilempar ulang.
 - Antrean event publik dan handshake dibatasi, dikuras saat client ditutup, dan menyediakan ukuran antrean. `flush()` kini asynchronous untuk mempertahankan backpressure.
 - Unduhan media memverifikasi MAC secara default, menolak target URL lokal/private, membatasi ukuran default 256 MiB, dan memakai timeout yang dapat dikonfigurasi.
 - Frame WebSocket memiliki batas default 64 MiB yang dapat dikonfigurasi; penyimpanan auth memakai permission ketat dan pembaruan file atomik.

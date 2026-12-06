@@ -963,7 +963,7 @@ wheels = [
 
 [[package]]
 name = "pyleys"
-version = "0.1.0a3"
+version = "0.1.5b0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

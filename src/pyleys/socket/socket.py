@@ -8,6 +8,7 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -29,13 +30,14 @@ from ..defaults import (
 from ..exceptions import HandshakeError, MediaRetryError, TransportError
 from ..messages import WAMessageKey
 from ..usync import USyncUserResult, build_usync_iq, extract_device_jids, parse_usync_result
-from ..utils.asyncio import cancel_suppress, ensure_task
+from ..utils.asyncio import cancel_suppress
 from ..utils.bytes import Crockford32
 from ..utils.events import AsyncEventEmitter
 from ..wabinary import S_WHATSAPP_NET, decode_binary_node, encode_binary_node
 from ..wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from ..wabinary.types import BinaryNode
 from .config import SocketConfig
+from .version import get_latest_version
 
 DEF_TAG_PREFIX = "tag:"
 DEF_CB_PREFIX = "cb:"
@@ -129,16 +131,16 @@ class WASocket:
         self._curve = DefaultCurve25519Provider()
         self._noise: NoiseHandler | None = None
 
-        self._recv_task: asyncio.Task[object] | None = None
-        self._keepalive_task: asyncio.Task[object] | None = None
-        self._qr_task: asyncio.Task[object] | None = None
+        self._recv_task: asyncio.Task[None] | None = None
+        self._keepalive_task: asyncio.Task[None] | None = None
+        self._qr_task: asyncio.Task[None] | None = None
 
         self._frame_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=64)
         self._closed = False
         self._default_handlers_installed = False
         self._connect_lock = asyncio.Lock()
-        self._restart_task: asyncio.Task[object] | None = None
-        self._reconnect_task: asyncio.Task[object] | None = None
+        self._restart_task: asyncio.Task[None] | None = None
+        self._reconnect_task: asyncio.Task[None] | None = None
 
         self._epoch = 1
         self._uq_tag = f"{int(dt.datetime.now().timestamp())}-"
@@ -151,6 +153,7 @@ class WASocket:
 
         self._media_conn: MediaConnInfo | None = None
         self._media_conn_lock = asyncio.Lock()
+        self._auth_lease_acquired = False
 
     @property
     def is_open(self) -> bool:
@@ -160,44 +163,90 @@ class WASocket:
         self._epoch += 1
         return f"{self._uq_tag}{self._epoch}"
 
+    def _spawn(
+        self, coro: Coroutine[Any, Any, Any], *, name: str | None = None
+    ) -> asyncio.Task[None]:
+        return self.events.spawn(
+            coro,
+            listener="connection",
+            value={"task": name},
+            name=name,
+        )
+
     async def connect(self) -> None:
         async with self._connect_lock:
-            # Allow reconnects (e.g. after server requests a restart).
-            self._closed = False
+            if self.config.version == "latest":
+                self.config.version = await get_latest_version()
 
-            # Tear down any previous per-connection tasks/state (defensive).
-            await cancel_suppress(self._qr_task)
-            await cancel_suppress(self._keepalive_task)
-            await cancel_suppress(self._recv_task)
-            self._qr_task = None
-            self._keepalive_task = None
-            self._recv_task = None
+            await self._acquire_auth_lease()
 
-            # New connection => new frame queue & handler state.
-            self._frame_queue = asyncio.Queue(maxsize=64)
-            self._last_date_recv = None
+            try:
+                # Allow reconnects (e.g. after server requests a restart).
+                self._closed = False
+
+                # Tear down any previous per-connection tasks/state (defensive).
+                await cancel_suppress(self._qr_task)
+                await cancel_suppress(self._keepalive_task)
+                await cancel_suppress(self._recv_task)
+                self._qr_task = None
+                self._keepalive_task = None
+                self._recv_task = None
+
+                # New connection => new frame queue & handler state.
+                self._frame_queue = asyncio.Queue(maxsize=64)
+                self._last_date_recv = None
+            except BaseException:
+                self._closed = True
+                await self._release_auth_lease()
+                raise
 
             try:
                 await self._transport.connect()
-            except Exception:
+                if not self._default_handlers_installed:
+                    self._install_default_handlers()
+                    self._default_handlers_installed = True
+
+                # Per-connection ephemeral keypair for Noise handshake.
+                ephemeral = self._curve.generate_keypair()
+                routing_info = self.auth.creds.routing_info
+                self._noise = NoiseHandler(
+                    key_pair=ephemeral, routing_info=routing_info, curve=self._curve
+                )
+
+                self._recv_task = self._spawn(self._recv_loop(), name="pyleys.recv_loop")
+
+                await self.events.emit(
+                    "connection.update", ConnectionUpdate(connection="connecting")
+                )
+
+                await self._validate_connection()
+            except BaseException:
                 self._closed = True
+                await cancel_suppress(self._qr_task)
+                await cancel_suppress(self._keepalive_task)
+                await cancel_suppress(self._recv_task)
+                self._qr_task = None
+                self._keepalive_task = None
+                self._recv_task = None
+                self._noise = None
+                with contextlib.suppress(Exception):
+                    await self._transport.close()
+                await self._release_auth_lease()
                 raise
-            if not self._default_handlers_installed:
-                self._install_default_handlers()
-                self._default_handlers_installed = True
 
-            # Per-connection ephemeral keypair for Noise handshake.
-            ephemeral = self._curve.generate_keypair()
-            routing_info = self.auth.creds.routing_info
-            self._noise = NoiseHandler(
-                key_pair=ephemeral, routing_info=routing_info, curve=self._curve
-            )
+    async def _acquire_auth_lease(self) -> None:
+        if self._auth_lease_acquired:
+            return
+        acquire = getattr(self.auth.keys, "acquire_exclusive", None)
+        if acquire is not None:
+            await acquire()
+            self._auth_lease_acquired = True
 
-            self._recv_task = ensure_task(self._recv_loop(), name="pyleys.recv_loop")
-
-            await self.events.emit("connection.update", ConnectionUpdate(connection="connecting"))
-
-            await self._validate_connection()
+    async def _release_auth_lease(self) -> None:
+        release = getattr(self.auth.keys, "release_exclusive", None)
+        self._auth_lease_acquired = False
+        if release is not None:
+            await release()
 
     async def request_pairing_code(self, phone_number: str) -> str | None:
         """Request a code only when credentials are not yet linked."""
@@ -275,7 +324,10 @@ class WASocket:
             if not reconnect:
                 await cancel_suppress(self._reconnect_task)
                 self._reconnect_task = None
-                await self.events.close()
+                try:
+                    await self.events.close()
+                finally:
+                    await self._release_auth_lease()
             return
         self._closed = True
 
@@ -285,19 +337,22 @@ class WASocket:
         self._qr_task = None
         self._keepalive_task = None
         self._recv_task = None
-        await self._transport.close()
-
-        await self.events.emit(
-            "connection.update",
-            ConnectionUpdate(connection="close", last_disconnect=last_disconnect),
-        )
-
-        if reconnect:
-            self._schedule_auto_reconnect()
-        else:
-            await cancel_suppress(self._reconnect_task)
-            self._reconnect_task = None
-            await self.events.close()
+        try:
+            await self._transport.close()
+            await self.events.emit(
+                "connection.update",
+                ConnectionUpdate(connection="close", last_disconnect=last_disconnect),
+            )
+        finally:
+            if reconnect:
+                self._schedule_auto_reconnect()
+            else:
+                await cancel_suppress(self._reconnect_task)
+                self._reconnect_task = None
+                try:
+                    await self.events.close()
+                finally:
+                    await self._release_auth_lease()
 
     def _schedule_auto_reconnect(self) -> None:
         if not self.config.auto_reconnect:
@@ -305,7 +360,7 @@ class WASocket:
         task = self._reconnect_task
         if task and not task.done() and task is not asyncio.current_task():
             return
-        self._reconnect_task = ensure_task(
+        self._reconnect_task = self._spawn(
             self._auto_reconnect_loop(), name="pyleys.auto_reconnect"
         )
 
@@ -346,7 +401,7 @@ class WASocket:
 
     async def send_node(self, node: BinaryNode) -> None:
         # Best-effort visibility hook for debugging/telemetry.
-        ensure_task(
+        self._spawn(
             self.events.emit("node.outgoing", node), name=f"pyleys.node.outgoing.{node.tag}"
         )
         await self.send_raw(encode_binary_node(node))
@@ -683,6 +738,9 @@ class WASocket:
 
         if not self._noise:
             raise HandshakeError("noise handler not initialized")
+        version = self.config.version
+        if version == "latest":
+            raise HandshakeError("WhatsApp Web version has not been resolved")
 
         # Import lazily; the module is huge.
         from ..proto import WAProto_pb2 as proto
@@ -712,7 +770,7 @@ class WASocket:
                 signed_pre_key_id=self.auth.creds.signed_pre_key.key_id,
                 signed_pre_key_public=self.auth.creds.signed_pre_key.key_pair.public,
                 signed_pre_key_signature=self.auth.creds.signed_pre_key.signature,
-                version=self.config.version,
+                version=version,
                 browser=self.config.browser,
                 country_code=self.config.country_code,
                 sync_full_history=self.config.sync_full_history,
@@ -720,7 +778,7 @@ class WASocket:
         else:
             payload = build_login_payload(
                 user_jid=self.auth.creds.me.id,
-                version=self.config.version,
+                version=version,
                 browser=self.config.browser,
                 country_code=self.config.country_code,
                 sync_full_history=self.config.sync_full_history,
@@ -741,7 +799,7 @@ class WASocket:
         # Process any frames that arrived before transport was ready (rare, but possible).
         await self._drain_pre_transport_frames()
 
-        self._keepalive_task = ensure_task(self._keepalive_loop(), name="pyleys.keepalive")
+        self._keepalive_task = self._spawn(self._keepalive_loop(), name="pyleys.keepalive")
 
     async def _drain_pre_transport_frames(self) -> None:
         if not self._noise or not self._noise.transport_ready:
@@ -940,7 +998,7 @@ class WASocket:
                 await asyncio.sleep(qr_ms)
                 qr_ms = 20.0
 
-        self._qr_task = ensure_task(rotate(), name="pyleys.qr_rotate")
+        self._qr_task = self._spawn(rotate(), name="pyleys.qr_rotate")
 
     def _update_server_time_offset(self, stanza: BinaryNode) -> None:
         t = stanza.attrs.get("t")
@@ -1203,7 +1261,7 @@ class WASocket:
             ],
         )
         await self.send_node(reply)
-        ensure_task(self._send_unified_session(), name="pyleys.unified_session_after_pair")
+        self._spawn(self._send_unified_session(), name="pyleys.unified_session_after_pair")
 
         # Update credentials.
         jid = device_node.attrs.get("jid")
@@ -1215,6 +1273,7 @@ class WASocket:
         self.auth.creds.account = account.SerializeToString()
         self.auth.creds.me = Contact(id=jid, name=biz_name, lid=lid)
         self.auth.creds.platform = platform_node.attrs.get("name") if platform_node else None
+        self.auth.creds.registered = True
 
         identity = {
             "identifier": {"name": lid, "deviceId": 0},
@@ -1238,7 +1297,7 @@ class WASocket:
             self._qr_task = None
         self._update_server_time_offset(stanza)
         await self.events.emit("connection.update", ConnectionUpdate(connection="open", qr=None))
-        ensure_task(self._after_success_init(), name="pyleys.after_success_init")
+        self._spawn(self._after_success_init(), name="pyleys.after_success_init")
 
         # The server sometimes includes a more authoritative LID on success.
         if self.auth.creds.me is not None and stanza.attrs.get("lid"):
@@ -1309,10 +1368,10 @@ class WASocket:
         # WhatsApp requests a restart after successful pairing (Baileys maps this to DisconnectReason.restartRequired).
         if code == 515:
             if not self._restart_task or self._restart_task.done():
-                self._restart_task = ensure_task(self.restart(), name="pyleys.restart_required")
+                self._restart_task = self._spawn(self.restart(), name="pyleys.restart_required")
             return
 
-        ensure_task(
+        self._spawn(
             self.close(last_disconnect=error, reconnect=True),
             name="pyleys.close_on_stream_error",
         )
@@ -1351,7 +1410,7 @@ class WASocket:
 
     async def _on_ackable_stanza(self, stanza: BinaryNode) -> None:
         # ACK in the background so it doesn't block the receive pipeline.
-        ensure_task(self._send_stanza_ack(stanza), name=f"pyleys.ack.{stanza.tag}")
+        self._spawn(self._send_stanza_ack(stanza), name=f"pyleys.ack.{stanza.tag}")
         if stanza.tag == "notification":
             if stanza.attrs.get("type") == "mediaretry":
                 await self._emit_media_retry_update(stanza)
@@ -1425,7 +1484,7 @@ class WASocket:
             return
         # The completion handler awaits an IQ response. Keep it off the receive
         # loop so that the same loop can dispatch that response.
-        ensure_task(
+        self._spawn(
             self._complete_link_code_notification(stanza),
             name="pyleys.complete_link_code_pairing",
         )
@@ -1509,16 +1568,15 @@ class WASocket:
         )
         if response.tag != "iq" or response.attrs.get("type") != "result":
             raise HandshakeError("WhatsApp did not accept companion_finish registration")
-        self.auth.creds.registered = True
         await self.events.emit("creds.update", self.auth.creds)
 
     async def _on_message_stanza(self, stanza: BinaryNode) -> None:
         # ACK stanza delivery and also send a delivery receipt.
-        ensure_task(self._send_stanza_ack(stanza), name="pyleys.ack.message")
-        ensure_task(self._send_message_receipt(stanza), name="pyleys.receipt.message")
+        self._spawn(self._send_stanza_ack(stanza), name="pyleys.ack.message")
+        self._spawn(self._send_message_receipt(stanza), name="pyleys.receipt.message")
 
     async def _on_call_stanza(self, stanza: BinaryNode) -> None:
-        ensure_task(self._ack_call_stanza(stanza), name="pyleys.ack.call")
+        self._spawn(self._ack_call_stanza(stanza), name="pyleys.ack.call")
         action = next(
             (
                 child

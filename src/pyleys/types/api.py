@@ -96,7 +96,7 @@ EventName = Literal[
 
 
 @dataclass(frozen=True, slots=True)
-class EventEmitterError:
+class EventError:
     """An exception raised while handling or processing an emitted event."""
 
     listener: str

@@ -60,8 +60,10 @@ What works today:
 
 Important limitations:
 
-- Media thumbnails and waveforms are not generated automatically; pass
-  `jpeg_thumbnail` or `waveform` when needed
+- Missing voice-note and audio-sticker waveforms are generated when FFmpeg is
+  available; video thumbnails still need to be supplied with `jpeg_thumbnail`
+- FFmpeg and ffprobe are optional external tools for outgoing media normalization;
+  without them, PyLeys keeps the current input handling
 - App-state sync is best-effort and depends on keys from the primary phone
 - Chat history requires an anchored per-chat request; full history export is disabled
 - Rich HTML/Rich Response uses an undocumented WhatsApp format and **may not work

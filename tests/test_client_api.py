@@ -57,6 +57,29 @@ class FakeSocket:
 
 
 @pytest.mark.asyncio
+async def test_business_catalog_queries_encode_numeric_fields_as_bytes() -> None:
+    client = object.__new__(WhatsAppClient)
+    client.socket = FakeSocket()
+
+    await client.get_catalog(limit=12)
+    await client.get_collections(limit=23)
+
+    catalog = client.socket.nodes[0].content[0].content
+    assert [(node.tag, node.content) for node in catalog] == [
+        ("limit", b"12"),
+        ("width", b"100"),
+        ("height", b"100"),
+    ]
+    collections = client.socket.nodes[1].content[0].content
+    assert [(node.tag, node.content) for node in collections] == [
+        ("collection_limit", b"23"),
+        ("item_limit", b"23"),
+        ("width", b"100"),
+        ("height", b"100"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_receipts_and_status_use_expected_wire_nodes() -> None:
     client = object.__new__(WhatsAppClient)
     client.socket = FakeSocket()
@@ -363,8 +386,14 @@ async def test_send_event_invite_uses_server_event_id_and_field_122() -> None:
 
 
 @pytest.mark.asyncio
-async def test_send_sticker_with_audio_uploads_and_encodes_both_media_parts() -> None:
+async def test_send_sticker_with_audio_uploads_and_encodes_both_media_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from types import SimpleNamespace
+
+    from pyleys.media import ffmpeg
+
+    monkeypatch.setattr(ffmpeg, "_toolchain", lambda: None)
 
     client = object.__new__(WhatsAppClient)
     uploads = []
@@ -419,7 +448,12 @@ async def test_send_sticker_with_audio_uploads_and_encodes_both_media_parts() ->
 
 
 @pytest.mark.asyncio
-async def test_send_message_forwards_view_once_for_image_video_and_audio() -> None:
+async def test_send_message_forwards_view_once_for_image_video_and_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyleys.media import ffmpeg
+
+    monkeypatch.setattr(ffmpeg, "_toolchain", lambda: None)
     client = object.__new__(WhatsAppClient)
     captured = {}
 
@@ -448,7 +482,12 @@ async def test_send_message_requires_a_message_mapping() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sticker_mapping_applies_pack_metadata_and_proto_fields(tmp_path: Path) -> None:
+async def test_sticker_mapping_applies_pack_metadata_and_proto_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pyleys.media import ffmpeg
+
+    monkeypatch.setattr(ffmpeg, "_toolchain", lambda: None)
     client = object.__new__(WhatsAppClient)
     captured = {}
 
@@ -484,6 +523,20 @@ async def test_sticker_mapping_applies_pack_metadata_and_proto_fields(tmp_path: 
     assert captured["ai_creator"] is True
     assert captured["is_lottie"] is True
     assert captured["accessibility_label"] == "test sticker"
+
+
+@pytest.mark.asyncio
+async def test_sticker_metadata_rejects_oversized_local_file(tmp_path: Path) -> None:
+    client = object.__new__(WhatsAppClient)
+    sticker_path = tmp_path / "large.webp"
+    with sticker_path.open("wb") as sticker_file:
+        sticker_file.truncate(8 * 1024 * 1024 + 1)
+
+    with pytest.raises(ValueError, match="8 MiB"):
+        await client.send_message(
+            "123@s.whatsapp.net",
+            {"sticker": sticker_path, "creator": "PyLeys", "is_lottie": True},
+        )
 
 
 @pytest.mark.asyncio
@@ -531,7 +584,12 @@ async def test_relay_message_forwards_proto_and_relay_options() -> None:
 
 
 @pytest.mark.asyncio
-async def test_send_media_accepts_a_local_path_string(tmp_path) -> None:
+async def test_send_media_accepts_a_local_path_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pyleys.media import ffmpeg
+
+    monkeypatch.setattr(ffmpeg, "_toolchain", lambda: None)
     client = object.__new__(WhatsAppClient)
     source = tmp_path / "photo.png"
     source.write_bytes(b"image bytes")
@@ -544,7 +602,8 @@ async def test_send_media_accepts_a_local_path_string(tmp_path) -> None:
 
     client._send_image_payload = send
     assert await client.send_message("123@s.whatsapp.net", {"image": str(source)}) == "sent"
-    assert captured["data"] == b"image bytes"
+    assert isinstance(captured["data"], Path)
+    assert captured["data"].read_bytes() == b"image bytes"
     assert captured["mimetype"] == "image/png"
 
 

@@ -165,6 +165,27 @@ async def test_processor_failure_is_reported_on_error_process() -> None:
 
 
 @pytest.mark.asyncio
+async def test_background_task_failure_is_reported_and_consumed() -> None:
+    events = AsyncEventEmitter()
+    reported = []
+    events.on_public("error.messages.upsert", reported.append)
+
+    async def fail() -> None:
+        raise ValueError("background failed")
+
+    task = events.spawn(
+        fail(), listener="messages.upsert", value={"id": "m1"}, name="test-background"
+    )
+    await task
+    await events.close()
+
+    assert len(reported) == 1
+    assert reported[0].listener == "messages.upsert"
+    assert reported[0].value == {"id": "m1"}
+    assert isinstance(reported[0].error, ValueError)
+
+
+@pytest.mark.asyncio
 async def test_close_drains_pending_events_and_emitter_can_restart() -> None:
     events = AsyncEventEmitter()
     received: list[str] = []

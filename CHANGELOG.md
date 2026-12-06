@@ -9,12 +9,30 @@ All notable changes to PyLeys are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.5b0] - 2026-12-06
+
+### Added
+
+- `get_latest_version()` fetches the current WhatsApp Web version from `sw.js`; `SocketConfig.version` now resolves `"latest"` on first connection.
+- `EventError` replaces the old `EventEmitterError` public name.
+- Optional FFmpeg-based media normalization and waveform generation for outgoing media.
+- `MediaConversionError` for FFmpeg probing, conversion, and waveform failures.
+
+### Changed
+
+- Package metadata now identifies PyLeys as Beta.
+- `MessageBuilder.sticker()` accepts sticker audio fields; the separate `sticker_audio()` builder was removed.
+- Incoming message processing is bounded and applies receive backpressure; background task failures are reported through the hierarchical error events.
+- Failed socket handshakes now close and reset the partial connection; persistent auth stores use an exclusive cross-process lease while connected.
+- Auth file writes use unpredictable, exclusive temporary files. Outgoing media paths are staged, encrypted, and uploaded using bounded file chunks.
+- With FFmpeg and ffprobe available, outgoing images, voice notes, videos, raster stickers, and sticker audio are normalized to compatible formats. Without them, existing behavior remains; media downloads are unchanged.
+
 ## [0.1.0a3] - 2026-11-30
 
 ### Changed
 
 - Auth constructors now use `config=` consistently, and client mixins import focused dependencies instead of the shared import bag.
-- Listener failures use hierarchical `error.*` events with typed `EventEmitterError` payloads; internal protocol-handler failures are reported before being re-raised.
+- Listener failures use hierarchical `error.*` events with typed `EventError` payloads; internal protocol-handler failures are reported before being re-raised.
 - Public event and handshake queues now have bounded delivery, drain on client shutdown, and expose queue depth. `flush()` is asynchronous to preserve backpressure.
 - Media downloads verify MACs by default, reject local/private URL targets, enforce a 256 MiB default limit, and use configurable timeouts.
 - WebSocket frames default to a configurable 64 MiB limit; auth storage uses restrictive permissions and atomic file updates.

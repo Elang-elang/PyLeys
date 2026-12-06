@@ -19,6 +19,7 @@ from .socket import (
     MediaHost,
     WASocket,
 )
+from .version import get_latest_version
 
 __all__ = [
     "CommunityGroup",
@@ -34,4 +35,5 @@ __all__ = [
     "WASocket",
     "extract_community_groups",
     "extract_community_metadata",
+    "get_latest_version",
 ]
