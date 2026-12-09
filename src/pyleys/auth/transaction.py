@@ -133,7 +133,7 @@ class TransactionalSignalKeyStore:
         transaction = _current_transaction.get()
         if transaction is None or transaction.owner != id(self):
             return None
-        if not records.issubset(transaction.scope):
+        if not records <= transaction.scope:
             raise RuntimeError("key access is outside the declared transaction records")
         return transaction
 
