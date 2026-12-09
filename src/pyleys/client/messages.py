@@ -205,16 +205,18 @@ class _MessageMixin(_ClientContext):
     async def _upload_newsletter_media(
         self, data: bytes | Path, *, media_type: str, timeout_s: float
     ) -> MediaUpload:
-        source_path = data
-        temporary_source = not isinstance(data, Path)
-        if temporary_source:
+        temporary_source = isinstance(data, bytes)
+        if isinstance(data, Path):
+            source_path = data
+        else:
+            payload = data
 
             def write_source() -> Path:
                 fd, name = tempfile.mkstemp(prefix="pyleys-newsletter-", suffix=".media")
                 path = Path(name)
                 try:
                     with os.fdopen(fd, "wb") as stream:
-                        stream.write(data)
+                        stream.write(payload)
                 except BaseException:
                     path.unlink(missing_ok=True)
                     raise
@@ -312,18 +314,19 @@ class _MessageMixin(_ClientContext):
         newsletter_token = _NEWSLETTER_MEDIA.set(None)
         mutation = None
         if isinstance(content, Mapping):
-            if isinstance(content.get("delete"), WAMessageKey):
-                mutation = ("delete", content["delete"])
-            elif isinstance(content.get("edit"), Mapping) and isinstance(
-                content["edit"].get("key"), WAMessageKey
+            mapping_content = cast(Mapping[str, Any], content)
+            if isinstance(mapping_content.get("delete"), WAMessageKey):
+                mutation = ("delete", mapping_content["delete"])
+            elif isinstance(mapping_content.get("edit"), Mapping) and isinstance(
+                mapping_content["edit"].get("key"), WAMessageKey
             ):
-                mutation = ("edit", content["edit"]["key"])
+                mutation = ("edit", mapping_content["edit"]["key"])
         mutation_token = _NEWSLETTER_MUTATION.set(mutation)
         association = kw_send_options.get("association")
         if association is None and send_options is not None:
             association = send_options.get("association")
         if association is None and isinstance(content, Mapping):
-            association = content.get("association")
+            association = cast(Mapping[str, Any], content).get("association")
         association_token = _MESSAGE_ASSOCIATION.set(association)
         try:
             return await self._send_message_impl(

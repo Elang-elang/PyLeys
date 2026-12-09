@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AbstractSet, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar, cast
 
 
 class _KeyStoreBackend(Protocol):
@@ -92,7 +92,8 @@ class TransactionalSignalKeyStore:
         async with AsyncExitStack() as stack:
             for lock in self._locks:
                 await stack.enter_async_context(lock)
-            return await list_ids(key_type)
+        list_ids_fn = cast(Callable[[str], Awaitable[list[str]]], list_ids)
+        return await list_ids_fn(key_type)
 
     async def list(self, key_type: str) -> dict[str, Any]:
         ids = await self.list_ids(key_type)
@@ -119,7 +120,7 @@ class TransactionalSignalKeyStore:
             finally:
                 _current_transaction.reset(token)
 
-    def _active_transaction(self, records: set[KeyRecord]) -> _KeyTransaction | None:
+    def _active_transaction(self, records: AbstractSet[KeyRecord]) -> _KeyTransaction | None:
         transaction = _current_transaction.get()
         if transaction is None or transaction.owner != id(self):
             return None
@@ -128,7 +129,7 @@ class TransactionalSignalKeyStore:
         return transaction
 
     @asynccontextmanager
-    async def _locked(self, records: set[KeyRecord]):
+    async def _locked(self, records: AbstractSet[KeyRecord]) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             indexes = sorted({hash(record) % len(self._locks) for record in records})
             for index in indexes:

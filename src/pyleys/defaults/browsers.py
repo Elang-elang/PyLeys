@@ -110,7 +110,7 @@ class _DeviceProfile:
     ) -> None:
         self.os_name = os_name
         self.device_kind = device_kind
-        self.browsers = _BROWSERS
+        self.browsers: tuple[str, ...] = _BROWSERS
 
     def _identity(self, browser_name: str) -> DeviceIdentity:
         if self.device_kind != "Desktop":
