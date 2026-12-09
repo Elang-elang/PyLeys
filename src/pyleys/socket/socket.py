@@ -1937,7 +1937,12 @@ def _pairing_rejection_category(code: int | None, text: str | None) -> str:
         return "client_compatibility"
     if any(
         marker in reason
-        for marker in ("invalid-platform", "unsupported-platform", "unsupported-device", "invalid-device")
+        for marker in (
+            "invalid-platform",
+            "unsupported-platform",
+            "unsupported-device",
+            "invalid-device",
+        )
     ):
         return "device_profile_rejected"
     return "server_rejected" if code is not None or text else "unknown"

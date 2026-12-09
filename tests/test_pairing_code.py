@@ -138,7 +138,9 @@ async def test_request_pairing_code_does_not_store_code_on_server_rejection() ->
     cast(Any, socket)._transport = OpenTransport()
 
     async def reject(_node: BinaryNode, **_kwargs: Any) -> BinaryNode:
-        return BinaryNode(tag="iq", attrs={"type": "error", "code": "429", "text": "rate-overlimit"})
+        return BinaryNode(
+            tag="iq", attrs={"type": "error", "code": "429", "text": "rate-overlimit"}
+        )
 
     cast(Any, socket).query = reject
     with pytest.raises(socket_module.PairingRequestError) as caught:

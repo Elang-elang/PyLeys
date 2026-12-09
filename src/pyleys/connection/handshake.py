@@ -42,7 +42,11 @@ def _get_web_subplatform(proto: Any, *, identity: DeviceIdentity, sync_full_hist
         "Mac OS": proto.ClientPayload.WebInfo.WebSubPlatform.DARWIN,
         "Windows": proto.ClientPayload.WebInfo.WebSubPlatform.WIN_HYBRID,
     }
-    if sync_full_history and identity.browser_name == "Desktop" and identity.os_name in platform_map:
+    if (
+        sync_full_history
+        and identity.browser_name == "Desktop"
+        and identity.os_name in platform_map
+    ):
         web_subplatform = platform_map[identity.os_name]
     return int(web_subplatform)
 

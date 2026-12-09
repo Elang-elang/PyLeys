@@ -112,8 +112,14 @@ def test_windows_desktop_and_browser_have_distinct_handshake_profiles() -> None:
     )
 
     assert desktop_payload.userAgent.platform == proto.ClientPayload.UserAgent.Platform.WEB
-    assert desktop_payload.webInfo.webSubPlatform == proto.ClientPayload.WebInfo.WebSubPlatform.WIN_HYBRID
-    assert browser_payload.webInfo.webSubPlatform == proto.ClientPayload.WebInfo.WebSubPlatform.WEB_BROWSER
+    assert (
+        desktop_payload.webInfo.webSubPlatform
+        == proto.ClientPayload.WebInfo.WebSubPlatform.WIN_HYBRID
+    )
+    assert (
+        browser_payload.webInfo.webSubPlatform
+        == proto.ClientPayload.WebInfo.WebSubPlatform.WEB_BROWSER
+    )
     assert _registration_props(desktop).platformType == proto.DeviceProps.PlatformType.DESKTOP
     assert _registration_props(browser).platformType == proto.DeviceProps.PlatformType.CHROME
     assert desktop.pairing_display == "Chrome (Windows)"

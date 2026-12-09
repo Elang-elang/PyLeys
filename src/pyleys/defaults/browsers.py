@@ -196,14 +196,23 @@ def validate_device_identity(identity: DeviceIdentity) -> DeviceIdentity:
             "iOS": ("IOS", "IOS_PHONE"),
             "iPad": ("IPAD", "IPAD"),
         }.get(identity.os_name)
-        if expected != (identity.agent_platform, identity.platform_type) or identity.browser_name != "App":
+        if (
+            expected != (identity.agent_platform, identity.platform_type)
+            or identity.browser_name != "App"
+        ):
             raise ValueError(f"invalid app identity for {identity.os_name}")
     elif identity.device_kind == "Desktop":
         if identity.os_name in ("Android", "iOS", "iPad"):
             raise ValueError(f"{identity.os_name} identities must use device_kind='App'")
-        expected_agent_platform = "MACOS" if identity.os_name == "Mac OS" and identity.browser_name == "Desktop" else "WEB"
+        expected_agent_platform = (
+            "MACOS"
+            if identity.os_name == "Mac OS" and identity.browser_name == "Desktop"
+            else "WEB"
+        )
         if identity.agent_platform != expected_agent_platform:
-            raise ValueError(f"{identity.os_name} {identity.browser_name} identities must use {expected_agent_platform}")
+            raise ValueError(
+                f"{identity.os_name} {identity.browser_name} identities must use {expected_agent_platform}"
+            )
         if identity.browser_name == "Desktop":
             if identity.platform_type != "DESKTOP":
                 raise ValueError("desktop identities must use the DESKTOP platform type")
