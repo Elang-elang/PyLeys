@@ -9,7 +9,10 @@ from ..defaults import (
     DEFAULT_CLIENT_OS_VERSION,
     DEFAULT_DEVICE_PROPS_VERSION,
     KEY_BUNDLE_TYPE,
+    BrowserIdentity,
+    DeviceIdentity,
 )
+from ..defaults.browsers import validate_device_identity
 from ..exceptions import HandshakeError
 from ..wabinary.jid import jid_decode
 
@@ -32,25 +35,49 @@ def _get_proto() -> Any:
         raise HandshakeError(f"failed to import WAProto protobufs: {e}") from e
 
 
-def _get_web_subplatform(
-    proto: Any, *, browser_name: str, browser_platform: str, sync_full_history: bool
-) -> int:
+def _get_web_subplatform(proto: Any, *, identity: DeviceIdentity, sync_full_history: bool) -> int:
     # Mirrors Baileys' PLATFORM_MAP heuristic.
     web_subplatform = proto.ClientPayload.WebInfo.WebSubPlatform.WEB_BROWSER
     platform_map = {
         "Mac OS": proto.ClientPayload.WebInfo.WebSubPlatform.DARWIN,
-        "Windows": proto.ClientPayload.WebInfo.WebSubPlatform.WIN32,
+        "Windows": proto.ClientPayload.WebInfo.WebSubPlatform.WIN_HYBRID,
     }
-    if sync_full_history and browser_name in platform_map and browser_platform == "Desktop":
-        web_subplatform = platform_map[browser_name]
+    if sync_full_history and identity.browser_name == "Desktop" and identity.os_name in platform_map:
+        web_subplatform = platform_map[identity.os_name]
     return int(web_subplatform)
+
+
+def _device_identity(browser: BrowserIdentity | DeviceIdentity) -> DeviceIdentity:
+    if isinstance(browser, DeviceIdentity):
+        return validate_device_identity(browser)
+    os_name, browser_name = browser
+    platform_type = {
+        "Chrome": "CHROME",
+        "Safari": "SAFARI",
+        "Firefox": "FIREFOX",
+        "Opera": "OPERA",
+        "Edge": "EDGE",
+        "Desktop": "DESKTOP",
+    }.get(browser_name)
+    if os_name not in ("Ubuntu", "Mac OS", "Windows", "Android", "iOS", "iPad", "Chrome OS"):
+        raise ValueError(f"unsupported operating system {os_name!r}")
+    if platform_type is None:
+        raise ValueError(f"unsupported browser {browser_name!r}")
+    # Keep old tuples usable as explicit web identities, including mobile OS labels.
+    return DeviceIdentity(
+        os_name=os_name,
+        browser_name=browser_name,
+        device_kind="Desktop",
+        agent_platform="WEB",
+        platform_type=platform_type,
+    )
 
 
 def build_login_payload(
     *,
     user_jid: str,
     version: tuple[int, int, int],
-    browser: tuple[str, str],
+    browser: BrowserIdentity | DeviceIdentity,
     country_code: str,
     sync_full_history: bool,
 ) -> Any:
@@ -60,11 +87,12 @@ def build_login_payload(
     if not decoded or not decoded.user:
         raise HandshakeError(f"invalid user jid for login payload: {user_jid}")
 
+    identity = _device_identity(browser)
     user_agent = proto.ClientPayload.UserAgent(
         appVersion=proto.ClientPayload.UserAgent.AppVersion(
             primary=version[0], secondary=version[1], tertiary=version[2]
         ),
-        platform=proto.ClientPayload.UserAgent.Platform.WEB,
+        platform=getattr(proto.ClientPayload.UserAgent.Platform, identity.agent_platform),
         releaseChannel=proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
         osVersion=DEFAULT_CLIENT_OS_VERSION,
         device=DEFAULT_CLIENT_DEVICE,
@@ -75,20 +103,10 @@ def build_login_payload(
         localeCountryIso31661Alpha2=country_code,
     )
 
-    web_info = proto.ClientPayload.WebInfo(
-        webSubPlatform=_get_web_subplatform(
-            proto,
-            browser_name=browser[0],
-            browser_platform=browser[1],
-            sync_full_history=sync_full_history,
-        )
-    )
-
     payload = proto.ClientPayload(
         connectType=proto.ClientPayload.ConnectType.WIFI_UNKNOWN,
         connectReason=proto.ClientPayload.ConnectReason.USER_ACTIVATED,
         userAgent=user_agent,
-        webInfo=web_info,
         passive=True,
         pull=True,
         username=int(decoded.user),
@@ -97,6 +115,12 @@ def build_login_payload(
         device=int(decoded.device or 0),
         lidDbMigrated=False,
     )
+    if identity.device_kind != "App":
+        payload.webInfo.webSubPlatform = _get_web_subplatform(
+            proto,
+            identity=identity,
+            sync_full_history=sync_full_history,
+        )
     return payload
 
 
@@ -108,7 +132,7 @@ def build_registration_payload(
     signed_pre_key_public: bytes,
     signed_pre_key_signature: bytes,
     version: tuple[int, int, int],
-    browser: tuple[str, str],
+    browser: BrowserIdentity | DeviceIdentity,
     country_code: str,
     sync_full_history: bool,
 ) -> Any:
@@ -122,11 +146,11 @@ def build_registration_payload(
 
     app_version_md5 = hashlib.md5(".".join(map(str, version)).encode("utf-8")).digest()
 
-    platform_type_name = (browser[1] or "CHROME").upper()
+    identity = _device_identity(browser)
     try:
-        platform_type = proto.DeviceProps.PlatformType.Value(platform_type_name)
-    except Exception:
-        platform_type = int(proto.DeviceProps.PlatformType.CHROME)
+        platform_type = proto.DeviceProps.PlatformType.Value(identity.platform_type)
+    except ValueError as exc:
+        raise HandshakeError(f"unsupported device platform type: {identity.platform_type}") from exc
 
     # Keep this intentionally small; WhatsApp may add fields frequently.
     props_version = proto.DeviceProps.AppVersion(
@@ -135,7 +159,7 @@ def build_registration_payload(
         tertiary=DEFAULT_DEVICE_PROPS_VERSION[2],
     )
     device_props = proto.DeviceProps(
-        os=browser[0],
+        os=identity.os_name,
         platformType=platform_type,
         requireFullSync=sync_full_history,
         historySyncConfig=proto.DeviceProps.HistorySyncConfig(
@@ -159,7 +183,7 @@ def build_registration_payload(
         appVersion=proto.ClientPayload.UserAgent.AppVersion(
             primary=version[0], secondary=version[1], tertiary=version[2]
         ),
-        platform=proto.ClientPayload.UserAgent.Platform.WEB,
+        platform=getattr(proto.ClientPayload.UserAgent.Platform, identity.agent_platform),
         releaseChannel=proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
         osVersion=DEFAULT_CLIENT_OS_VERSION,
         device=DEFAULT_CLIENT_DEVICE,
@@ -168,15 +192,6 @@ def build_registration_payload(
         mnc="000",
         mcc="000",
         localeCountryIso31661Alpha2=country_code,
-    )
-
-    web_info = proto.ClientPayload.WebInfo(
-        webSubPlatform=_get_web_subplatform(
-            proto,
-            browser_name=browser[0],
-            browser_platform=browser[1],
-            sync_full_history=sync_full_history,
-        )
     )
 
     pairing_data = proto.ClientPayload.DevicePairingRegistrationData(
@@ -194,9 +209,14 @@ def build_registration_payload(
         connectType=proto.ClientPayload.ConnectType.WIFI_UNKNOWN,
         connectReason=proto.ClientPayload.ConnectReason.USER_ACTIVATED,
         userAgent=user_agent,
-        webInfo=web_info,
         passive=False,
         pull=False,
         devicePairingData=pairing_data,
     )
+    if identity.device_kind != "App":
+        payload.webInfo.webSubPlatform = _get_web_subplatform(
+            proto,
+            identity=identity,
+            sync_full_history=sync_full_history,
+        )
     return payload

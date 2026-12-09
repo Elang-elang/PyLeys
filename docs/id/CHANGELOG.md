@@ -9,10 +9,21 @@ Semua perubahan penting pada PyLeys dicatat di sini. Format mengikuti
 [Keep a Changelog](https://keepachangelog.com/), dan versioning mengikuti
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.5b5] - 2026-12-09
+
+### Diubah
+
+- Profil perangkat dan browser berhasil diuji untuk login WhatsApp. Dokumentasi kini menyarankan `Devices` untuk `SocketConfig.browser` dan tetap mencantumkan `Browsers` sebagai API tuple lama.
+- Dokumentasi API publik dan contoh kini memakai `WAClient` sebagai nama client tingkat tinggi.
+
 ## [0.1.5b0] - 2026-12-06
 
 ### Ditambahkan
 
+- Profil `Devices` untuk identitas desktop, app, dan browser pada Windows, Mac OS, Ubuntu/Linux, Chrome OS, Android, iOS, dan iPad; tuple `Browsers` lama tetap didukung.
+- Distribusi mandiri `pyleys-cli` dengan command `init`/`run`, konfigurasi TOML, dan callback pesan.
+- Lifecycle socket `destroy()`, error query bertipe 408/409, isolasi kegagalan handler internal, backup `.bak` serta error auth korup, enumerasi/transaksi key store, dan metadata `MessageAssociation` pada pengiriman/relay protobuf.
+- Upload media raw newsletter dan payload edit/hapus post channel; `WAMessageKey.server_id` membawa ID server channel.
 - `get_latest_version()` mengambil versi WhatsApp Web terbaru dari `sw.js`; `SocketConfig.version` kini menyelesaikan nilai `"latest"` pada koneksi pertama.
 - `EventError` menggantikan nama publik lama `EventEmitterError`.
 - Normalisasi media dan pembuatan waveform opsional berbasis FFmpeg; kegagalan tool menghasilkan `MediaConversionError`.
@@ -24,6 +35,11 @@ Semua perubahan penting pada PyLeys dicatat di sini. Format mengikuti
 - Pemrosesan pesan masuk dibatasi dan memberi backpressure; kegagalan task background dilaporkan melalui event error bertingkat.
 - Handshake gagal kini mereset socket parsial, auth persisten memakai lease eksklusif lintas proses, dan file auth ditulis melalui file sementara acak yang eksklusif.
 - Path media keluar diproses, dienkripsi, dan diunggah per chunk melalui file sementara. Normalisasi FFmpeg opsional; perilaku unduhan tetap sama.
+
+### Diperbaiki
+
+- Windows Desktop kini mengiklankan `WIN_HYBRID`; profil browser tetap memakai `WEB_BROWSER`, payload App tidak mengirim `webInfo`, dan display pairing memakai label browser/OS.
+- Pencarian sesi Signal kini mengubah JID nomor telepon yang sudah dipetakan menjadi LID untuk semua varian pesan, dan melaporkan kegagalan setup pre-key sebelum enkripsi.
 
 ## [0.1.0a3] - 2026-11-30
 
@@ -39,7 +55,7 @@ Semua perubahan penting pada PyLeys dicatat di sini. Format mengikuti
 - Request media mematok alamat DNS terverifikasi pada koneksi HTTP/TLS dan menyediakan `download_message_media_stream()` untuk output dekripsi per chunk.
 - Request pairing code kini mengembalikan `None` kecuali auth state belum terdaftar dan belum memiliki identitas tertaut.
 - `download_message_media(..., stream=True)` kini mengembalikan async iterator media bertipe, dengan hasil default tetap bytes.
-- Exception client, Signal, dan app-state kini berada pada hierarki publik `PyLeysError`; `WAClient` diekspor sebagai alias `WhatsAppClient`.
+- Exception client, Signal, dan app-state kini berada pada hierarki publik `PyLeysError`; `WAClient` diekspor sebagai nama client tingkat tinggi.
 - `send_message()` memakai bentuk mapping content seperti Baileys; teks dikirim dengan `{"text": ...}`.
 - Audio sticker memakai content `sticker` dengan field `audio` opsional pada tingkat yang sama.
 - Client tingkat tinggi dipisah menjadi mixin domain di `pyleys.client`.

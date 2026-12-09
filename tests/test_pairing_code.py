@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import pytest
 
+from pyleys import DeviceIdentity, Devices
 from pyleys.auth.creds import Contact
 from pyleys.auth.state import AuthenticationState
 from pyleys.auth.utils import init_auth_creds
@@ -15,7 +16,7 @@ from pyleys.crypto.hkdf import derive_pairing_code_key
 from pyleys.proto import WAProto_pb2 as proto
 from pyleys.socket import SocketConfig, WASocket
 from pyleys.socket import socket as socket_module
-from pyleys.socket.socket import _child
+from pyleys.socket.socket import _child, _pairing_rejection_category
 from pyleys.utils.bytes import Crockford32
 from pyleys.wabinary.types import BinaryNode
 
@@ -83,10 +84,11 @@ async def test_request_pairing_code_builds_companion_hello_node() -> None:
     cast(Any, socket)._transport = OpenTransport()
     sent: list[BinaryNode] = []
 
-    async def capture(node: BinaryNode) -> None:
+    async def capture(node: BinaryNode, **_kwargs: Any) -> BinaryNode:
         sent.append(node)
+        return BinaryNode(tag="iq", attrs={"type": "result", "id": node.attrs["id"]})
 
-    cast(Any, socket).send_node = capture
+    cast(Any, socket).query = capture
     code = await socket.request_pairing_code("+62 857-9421-9177")
 
     assert len(code) == 8
@@ -98,6 +100,72 @@ async def test_request_pairing_code_builds_companion_hello_node() -> None:
     assert registration is not None
     assert registration.attrs["stage"] == "companion_hello"
     assert _child(registration, "link_code_pairing_wrapped_companion_ephemeral_pub") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("identity", "expected_platform_id", "expected_display"),
+    [
+        (Devices.windows.desktop(), "8", "Chrome (Windows)"),
+        (Devices.android.app(), "9", "Chrome (Android)"),
+    ],
+)
+async def test_pairing_code_uses_profile_platform_and_browser_display(
+    identity: DeviceIdentity, expected_platform_id: str, expected_display: str
+) -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    socket = WASocket(config=SocketConfig(browser=identity), auth=auth)
+    cast(Any, socket)._transport = OpenTransport()
+    sent: list[BinaryNode] = []
+
+    async def capture(node: BinaryNode, **_kwargs: Any) -> BinaryNode:
+        sent.append(node)
+        return BinaryNode(tag="iq", attrs={"type": "result", "id": node.attrs["id"]})
+
+    cast(Any, socket).query = capture
+    await socket.request_pairing_code("6285794219177")
+
+    registration = _child(sent[0], "link_code_companion_reg")
+    assert registration is not None
+    assert _child(registration, "companion_platform_id").content == expected_platform_id
+    assert _child(registration, "companion_platform_display").content == expected_display
+
+
+@pytest.mark.asyncio
+async def test_request_pairing_code_does_not_store_code_on_server_rejection() -> None:
+    auth = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    socket = WASocket(config=SocketConfig(), auth=auth)
+    cast(Any, socket)._transport = OpenTransport()
+
+    async def reject(_node: BinaryNode, **_kwargs: Any) -> BinaryNode:
+        return BinaryNode(tag="iq", attrs={"type": "error", "code": "429", "text": "rate-overlimit"})
+
+    cast(Any, socket).query = reject
+    with pytest.raises(socket_module.PairingRequestError) as caught:
+        await socket.request_pairing_code("6285794219177")
+
+    assert caught.value.code == 429
+    assert caught.value.text == "rate-overlimit"
+    assert caught.value.category == "rate_limited"
+    assert auth.creds.pairing_code is None
+    assert auth.creds.me is None
+
+
+@pytest.mark.parametrize(
+    ("code", "text", "expected"),
+    [
+        (429, "rate-overlimit", "rate_limited"),
+        (452, "feature-not-available", "phone_pairing_unavailable"),
+        (400, "bad-request", "ambiguous_bad_request"),
+        (405, None, "client_compatibility"),
+        (500, "unsupported-platform", "device_profile_rejected"),
+        (None, None, "unknown"),
+    ],
+)
+def test_pairing_rejection_classification_is_conservative(
+    code: int | None, text: str | None, expected: str
+) -> None:
+    assert _pairing_rejection_category(code, text) == expected
 
 
 @pytest.mark.asyncio

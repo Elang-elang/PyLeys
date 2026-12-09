@@ -145,6 +145,11 @@ class _ClientCore(_ClientContext):
                 else:
                     self._message_queue.task_done()
 
+    async def destroy(self) -> None:
+        """Permanently close this client and release socket listeners."""
+        await self.disconnect()
+        await self.socket.destroy()
+
     @overload
     def on(
         self, event: Literal["messages.upsert"]
@@ -435,6 +440,7 @@ class _ClientCore(_ClientContext):
             return
         self._jid_alt[a_norm] = b_norm
         self._jid_alt[b_norm] = a_norm
+        self.signal.remember_lid_mapping(a_norm, b_norm)
 
     def _alt_jid_preserve_device(self, jid: str) -> str | None:
         dec = jid_decode(jid)

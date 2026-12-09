@@ -37,14 +37,17 @@ PyLeys membutuhkan Python 3.11 atau lebih baru. Dari checkout PyLeys:
 python -m pip install -e .
 ```
 
+CLI terminal mandiri dipasang terpisah dengan `python -m pip install pyleys-cli`.
+
 Import utama berasal dari package `pyleys`:
 
 ```python
 from pyleys import (
     Browsers,
+    Devices,
     MessageUpsert,
     SocketConfig,
-    WhatsAppClient,
+    WAClient,
     make_wa_client,
 )
 from pyleys.messages import extract_message_text
@@ -59,7 +62,7 @@ from pyleys.messages import extract_message_text
 ```python
 import asyncio
 
-from pyleys import Browsers, ConnectionUpdate, MessageUpsert, SocketConfig, make_wa_client
+from pyleys import ConnectionUpdate, Devices, MessageUpsert, SocketConfig, make_wa_client
 from pyleys.messages import extract_message_text
 
 
@@ -67,7 +70,7 @@ async def main() -> None:
     client = await make_wa_client(
         auth_folder="./auth",
         config=SocketConfig(
-            browser=Browsers.appropriate("Chrome"),
+            browser=Devices.mac_os.chrome(),
             country_code="ID",
         ),
     )
@@ -97,7 +100,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(phone_number)` setelah `connect()` berhasil membuka socket, lalu masukkan kode pada WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon. Berikan `safety=True` agar request dilewati jika auth state sudah terdaftar atau memiliki identitas tertaut (`creds.me`).
+Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(phone_number)` setelah `connect()` berhasil membuka socket, lalu masukkan kode pada WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon. PyLeys hanya mengembalikan kode setelah WhatsApp menerima request. Penolakan melempar `PairingRequestError` dengan `code`, `text`, `backoff`, dan `category` server (`rate_limited`, `phone_pairing_unavailable`, `ambiguous_bad_request`, `client_compatibility`, `device_profile_rejected`, atau `server_rejected`). Respons 400 `bad-request` sengaja dikategorikan ambigu; itu tidak membuktikan profil perangkat ditolak. Berikan `safety=True` agar request dilewati jika auth state sudah terdaftar atau memiliki identitas tertaut (`creds.me`).
 
 ## Konfigurasi socket
 
@@ -107,7 +110,7 @@ Untuk pairing dengan nomor telepon, panggil `await client.request_pairing_code(p
 | --- | --- | --- |
 | `ws_url` | URL WebSocket WhatsApp | Endpoint koneksi. |
 | `version` | `"latest"` | Revision terbaru WhatsApp Web diambil dari `sw.js` pada koneksi pertama. Bisa diisi tuple versi eksplisit untuk mematok versi. |
-| `browser` | `Browsers.mac_os()` | Tuple `(sistem_operasi, nama_browser)`. |
+| `browser` | `Browsers.mac_os()` | **Disarankan:** `DeviceIdentity` dari `Devices`; tuple `Browsers` tetap didukung untuk kompatibilitas. |
 | `country_code` | `"US"` | Kode negara client. |
 | `connect_timeout_s` | `20.0` | Batas waktu tahap koneksi/handshake. |
 | `max_size` | `67108864` | Ukuran maksimum frame WebSocket dalam byte; `None` menonaktifkan batas. |
@@ -132,20 +135,58 @@ dan memakai hasilnya kembali untuk reconnect pada socket tersebut. Pengambilan m
 akses internet ke `web.whatsapp.com/sw.js`. Untuk koneksi offline atau versi yang dipatok,
 berikan tuple eksplisit, misalnya `SocketConfig(version=(2, 3000, revision))`.
 
-Gunakan helper `Browsers` untuk tuple browser yang valid:
+### Profil perangkat: `Devices` (disarankan)
+
+Gunakan `Devices` untuk memilih identitas companion yang PyLeys iklankan saat
+penautan. Objek konfigurasi ini mengelompokkan profil berdasarkan sistem operasi,
+lalu membedakan aplikasi (`app()`), desktop (`desktop()`), atau browser tertentu.
+Profil yang tersedia dan telah diuji untuk login WhatsApp:
+
+| Profil | Contoh |
+| --- | --- |
+| Aplikasi Android, iOS, dan iPad | `Devices.android.app()`, `Devices.ios.app()`, `Devices.ipad.app()` |
+| Desktop Windows, Linux, dan macOS | `Devices.windows.desktop()`, `Devices.linux.desktop()`, `Devices.mac_os.desktop()` |
+| Browser Chrome OS, Windows, Linux, dan macOS | `Devices.chrome_os.chrome()`, `Devices.windows.edge()`, `Devices.linux.firefox()`, `Devices.mac_os.safari()` |
+
+Profil browser memakai identitas Web. Dengan sync riwayat penuh, Windows Desktop
+memakai user-agent Web dengan subplatform `WIN_HYBRID`; macOS Desktop mengiklankan
+`MACOS` dengan `DARWIN`. Profil App memakai user-agent sesuai platform dan tidak
+mengirim `webInfo`. Display pairing code memakai label bergaya browser
+(`Chrome (Android)`, misalnya), sedangkan field platform handshake menandai profil
+App yang diminta. PyLeys memakai ID companion Web generik untuk pairing App; ID
+Android native memerlukan attestation server-side yang belum diimplementasikan.
+Display pairing code memakai label bergaya browser (`Chrome (Android)`, misalnya),
+sedangkan field platform handshake menandai profil App yang diminta. PyLeys memakai
+ID companion Web generik untuk pairing App; ID Android native memerlukan attestation
+server-side yang belum diimplementasikan PyLeys.
 
 ```python
-Browsers.ubuntu("Chrome")
+Devices.android.app()
+Devices.ios.app()
+Devices.ipad.app()
+Devices.windows.desktop()
+Devices.mac_os.safari()
+Devices.linux.desktop()
+Devices.chrome_os.chrome()
+```
+
+Profil desktop menyediakan `.browsers` serta builder `.chrome()`, `.safari()`,
+`.firefox()`, `.opera()`, dan `.edge()`. Profil App hanya menyediakan `.app()`;
+browser, OS, atau identitas buatan manual yang tidak didukung melempar `ValueError`
+sebelum handshake dikodekan.
+
+### Helper browser lama: `Browsers`
+
+`Browsers` tetap tersedia untuk kode lama dan tetap mengembalikan tuple
+`(sistem_operasi, nama_browser)`. Untuk kode baru, gunakan profil bertipe `Devices`.
+
+```python
 Browsers.mac_os("Chrome")
-Browsers.windows("Chrome")
-Browsers.android("Chrome")
 Browsers.appropriate("Chrome")
 ```
 
-Identitas Web desktop tersedia untuk Ubuntu/Linux, macOS, dan Windows. Identitas
-Android bersifat eksperimental tanpa jaminan kompatibilitas; PyLeys tidak
-menyediakan identitas aplikasi iOS. Ini adalah profil identitas client WebSocket,
-bukan daftar aplikasi WhatsApp native yang sudah diverifikasi.
+Kedua helper mengatur identitas handshake companion; keduanya tidak menjalankan
+aplikasi WhatsApp yang terpasang.
 
 ## Autentikasi dan penyimpanan sesi
 
@@ -159,10 +200,10 @@ await make_wa_client(
     auth_database=None,
     config=None,
     store_path=None,
-) -> WhatsAppClient
+) -> WAClient
 ```
 
-Pilih paling banyak satu backend auth. Jika semuanya tidak diberikan, PyLeys memakai folder `./auth`. Fungsi ini mengembalikan `WhatsAppClient` dan memasang penyimpanan kredensial otomatis.
+Pilih paling banyak satu backend auth. Jika semuanya tidak diberikan, PyLeys memakai folder `./auth`. Fungsi ini mengembalikan `WAClient` dan memasang penyimpanan kredensial otomatis.
 
 | Argumen | Makna |
 | --- | --- |
@@ -179,11 +220,11 @@ Memberikan lebih dari satu backend auth menyebabkan `ValueError`.
 Untuk mengelola persistence sendiri, gunakan constructor class berikut. Semuanya mengembalikan tuple `(client, auth_state)`:
 
 ```python
-client, auth_state = await WhatsAppClient.from_auth_folder(
+client, auth_state = await WAClient.from_auth_folder(
     "./auth", config=SocketConfig(), store_path="./cache.sqlite3"
 )
-client, auth_state = await WhatsAppClient.from_auth_file("./session.json")
-client, auth_state = await WhatsAppClient.from_auth_database("./session.sqlite3")
+client, auth_state = await WAClient.from_auth_file("./session.json")
+client, auth_state = await WAClient.from_auth_database("./session.sqlite3")
 ```
 
 Pasang listener `creds.update` dan panggil `save_creds()`:
@@ -203,6 +244,13 @@ Signal keys ditulis melalui key store backend yang sama. Layout auth:
 | `MultiFileAuthState` | `creds.json` dan file key terpisah di folder. |
 | `SingleFileAuthState` | Kredensial dan key di satu JSON file. |
 | `SQLiteAuthState` | Kredensial dan key di tabel SQLite. |
+
+`auth_state.keys` menyediakan `get(key_type, ids)`, `list_ids(key_type)`,
+`list(key_type)`, `set(mapping)`, `clear()`, dan `transact_with(records, work)`.
+`list_ids()` mengembalikan ID key untuk satu kategori. `transact_with()` menahan
+perubahan key untuk record `(key_type, key_id)` yang dideklarasikan lalu
+melakukan commit hanya jika `work` selesai sukses; commit lintas banyak file
+tidak atomik.
 
 File dan database auth memakai permission filesystem yang ketat serta penggantian file atomik bila berlaku. Isinya tidak dienkripsi oleh PyLeys; lindungi folder dan backup. `auth_folder` menyimpan cache chat default di `pyleys.sqlite3` dalam folder auth. Untuk `auth_file`, cache default adalah `pyleys.sqlite3` di samping file auth. `auth_database` memakai database itu juga untuk cache chat, kecuali `store_path` diberikan.
 
@@ -326,7 +374,7 @@ Event protokol tambahan seperti `node`, `node.outgoing`, `node.unhandled`, `pres
 | `push_name` | `str \| None` | Nama tampilan yang disediakan WhatsApp. |
 | `quoted_message` | `QuotedMessage \| None` | Pesan yang dikutip/dibalas, sudah berisi key dan teks. |
 
-`WAMessageKey` berisi `remote_jid`, `id`, `from_me`, dan `participant` opsional untuk pesan grup.
+`WAMessageKey` berisi `remote_jid`, `id`, `from_me`, `participant` opsional untuk pesan grup, serta `server_id` untuk post newsletter jika tersedia.
 
 ```python
 from pyleys.messages import extract_message_text
@@ -705,7 +753,7 @@ except MediaRetryError as error:
 
 ## Grup
 
-Group JID biasanya berakhiran `@g.us`. API grup tersedia pada `WhatsAppClient`:
+Group JID biasanya berakhiran `@g.us`. API grup tersedia pada `WAClient`:
 
 | Method | Hasil / fungsi |
 | --- | --- |
@@ -782,6 +830,24 @@ await client.send_message(
 )
 ```
 
+Post gambar, audio, voice note, video, dokumen, dan stiker memakai upload media
+raw khusus newsletter. View-once dan product tidak didukung. Untuk post milik
+sendiri, `wait_ack=True` dapat memicu `messages.update` dengan
+`WAMessageKey.server_id`; edit dan hapus menggunakan key tersebut:
+
+```python
+key = WAMessageKey(
+    remote_jid="123456789@newsletter", id=message_id, from_me=True, server_id=server_id
+)
+await client.send_message(
+    key.remote_jid, {"edit": {"key": key, "text": "Pengumuman yang diperbaiki"}}
+)
+await client.send_message(key.remote_jid, {"delete": key})
+```
+
+Penghapusan post membutuhkan server ID. Edit dan hapus hanya berlaku untuk
+post sendiri; cache lokal tidak diubah oleh mutasi channel ini.
+
 Listener saluran memakai `client.on()` seperti event lain: `newsletter.reaction`, `newsletter.view`, `newsletter-participants.update`, `newsletter-settings.update`, dan `messages.upsert` untuk post baru.
 
 App-state chat operations mirror Baileys for common actions: `archive_chat(jid, archived=True, messages=None)`, `mute_chat(jid, mute_until_ms=0)`, `pin_chat(jid, pinned=True)`, `star_message(jid, message_id, from_me=..., starred=True)`, `mark_chat_read(jid, messages, read=True)`, `clear_chat(jid, messages)`, `delete_chat(jid, messages)`, `delete_message_for_me(message)`, `update_disable_link_previews_privacy(disabled)`, quick reply operations, and label operations. Pass message ranges in newest-to-oldest order, matching Baileys. These operations require a valid app-state sync key from a paired account.
@@ -849,10 +915,10 @@ Tipe utama yang diekspor dari `pyleys`:
 
 | Tipe | Keterangan |
 | --- | --- |
-| `WhatsAppClient` | Client tingkat tinggi untuk event, pesan, grup, profil, dan sync. |
-| `WAClient` | Alias untuk `WhatsAppClient`. |
+| `WAClient` | Client tingkat tinggi untuk event, pesan, grup, profil, dan sync. |
 | `SocketConfig`, `ClientConfig` | Konfigurasi socket dan client. |
-| `BrowserIdentity`, `Browsers` | Identitas browser/platform. |
+| `BrowserIdentity`, `Browsers` | Tuple dan helper browser/platform lama. |
+| `DeviceIdentity`, `Devices` | Profil desktop, app, dan browser bertipe. |
 | `MessageContent`, `SendOptions` | TypedDict payload `send_message()` dan opsi. |
 | `ButtonsSpec`, `CarouselSpec`, `ListSpec`, `NativeFlowSpec`, `TemplateButtonsSpec`, `RichHtmlSpec`, `RichResponseSpec` | Bentuk payload untuk pesan interaktif dan Rich Response. |
 | `MessageUpsert`, `WAMessage`, `WAMessageKey` | Model pesan dan identitasnya. |
@@ -865,6 +931,7 @@ Tipe utama yang diekspor dari `pyleys`:
 | `MediaUpload`, `MediaConnInfo`, `MediaHost` | Hasil/upload dan metadata koneksi media. |
 | `BinaryNode` | Node protokol untuk event call atau akses socket tingkat rendah. |
 | `PyLeysError` | Base exception library. |
+| `PairingRequestError` | Penolakan IQ pairing dengan field server `code`, `text`, `backoff`, dan `category` konservatif. |
 
 Kredensial dan helper auth tingkat lebih rendah berada di modul `pyleys.auth`; protobuf hasil codegen berada di `pyleys.proto.WAProto_pb2`.
 
@@ -885,13 +952,13 @@ Kredensial dan helper auth tingkat lebih rendah berada di modul `pyleys.auth`; p
 | `NewsletterPicture` | `id`, `direct_path`. |
 | `MessageInfo` | `id`, `chat_jid`, `sender_jid`, `timestamp_s`, `text`, `from_me`, `raw`. `raw` dapat berisi protobuf bila tersedia. |
 
-`MessageContent` adalah union `TypedDict`: satu key jenis pesan wajib, sedangkan field opsi berlaku hanya untuk jenis yang sesuai. `SendOptions` hanya berisi opsi opsional; editor/type checker akan memvalidasi nama dan tipe field melalui `py.typed`.
+`MessageContent` adalah union `TypedDict`: satu key jenis pesan wajib, sedangkan field opsi berlaku hanya untuk jenis yang sesuai. `SendOptions` hanya berisi opsi opsional; editor/type checker akan memvalidasi nama dan tipe field melalui `py.typed`. Opsi `association` menerima `{"type": "MEDIA_ALBUM", "parent": message_or_key, "message_index": 0}` untuk mengisi `MessageContextInfo.messageAssociation`. Singkatan "HD" memilih enum dual-upload gambar atau video reguler/non-GIF; opsi ini sendiri tidak mengirim upload kedua.
 
-### Ringkasan method `WhatsAppClient`
+### Ringkasan method `WAClient`
 
 | Kelompok | Method publik |
 | --- | --- |
-| Koneksi | `connect()`, `request_pairing_code(phone_number, *, safety=False) -> str | None`, `disconnect()` |
+| Koneksi | `connect()`, `request_pairing_code(phone_number, *, safety=False) -> str | None`, `disconnect()`, `destroy()` |
 | Event | `on(event, listener)`, `once(event, listener)`, `off(event, listener)`, `remove_all_listeners(event=None)`, `wait_for(event, *, predicate=None, timeout_s=None)`, `iter_messages()` |
 | Buffer event | `buffer()`, `await flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
 | Kontak dan grup | `get_contact(jid)`, `get_display_name(jid)`, `resolve_group_name(jid)` |
@@ -916,8 +983,9 @@ Exception spesifik berada di `pyleys.exceptions`:
 | `PyLeysError` | Base error. |
 | `ConnectionError` | Base error koneksi dan transport. |
 | `TransportError`, `HandshakeError` | Kegagalan WebSocket transport atau handshake Noise/login. |
+| `QueryTimeoutError`, `QueryConflictError` | Query timeout (status 408) atau ID query yang sedang dipakai ulang (status 409); keduanya mewarisi `QueryError`. |
 | `ProtocolError`, `DecodeError`, `EncodeError` | Kegagalan protokol dan decode/encode binary node. |
-| `AuthError` | Load/save autentikasi. |
+| `AuthError`, `AuthFileCorruptError` | Load/save autentikasi; JSON auth rusak memiliki subtype khusus. Berkas auth lama dicadangkan sebagai `.bak` saat ditulis ulang. |
 | `MessageError`, `SendRejectedError` | Kegagalan pesan; penolakan server menyediakan `code` dan `ack_attrs`. |
 | `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError`, `MediaConversionError` | Kegagalan upload, download/dekripsi, retry, atau konversi FFmpeg. |
 | `SignalError`, `AppStateError` | Kegagalan pemrosesan Signal atau app-state; keduanya mewarisi `PyLeysError`. |
@@ -926,6 +994,6 @@ Validasi payload juga dapat mengangkat `TypeError` atau `ValueError` sebelum req
 
 ## API level rendah
 
-`client.socket` menyediakan `WASocket` untuk kebutuhan protokol tingkat rendah, termasuk `send_node()`, `query()`, `group_metadata()`, `get_usync_devices()`, `refresh_media_conn()`, dan `is_open`. API ini memakai `BinaryNode` dan lebih dekat ke wire protocol; kebanyakan aplikasi sebaiknya memakai method `WhatsAppClient`.
+`client.socket` menyediakan `WASocket` untuk kebutuhan protokol tingkat rendah, termasuk `send_node()`, `query()`, `group_metadata()`, `get_usync_devices()`, `refresh_media_conn()`, dan `is_open`. API ini memakai `BinaryNode` dan lebih dekat ke wire protocol; kebanyakan aplikasi sebaiknya memakai method `WAClient`.
 
 Dokumentasi ini menjelaskan API yang diekspor saat ini. Detail wire protocol yang belum distabilkan dapat berubah tanpa kompatibilitas lintas versi.

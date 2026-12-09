@@ -13,6 +13,41 @@ class TransportError(ConnectionError):
     """WebSocket transport-level failure."""
 
 
+class QueryError(TransportError):
+    """A WhatsApp query failed before a valid response arrived."""
+
+
+class QueryTimeoutError(QueryError, TimeoutError):
+    """A WhatsApp query exceeded its response deadline (status 408)."""
+
+    status_code = 408
+
+
+class QueryConflictError(QueryError):
+    """A query id is already being used by another pending query (status 409)."""
+
+    status_code = 409
+
+
+class PairingRequestError(QueryError):
+    """Server rejection of a phone-number pairing-code request."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | None = None,
+        text: str | None = None,
+        backoff: str | None = None,
+        category: str = "unknown",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.text = text
+        self.backoff = backoff
+        self.category = category
+
+
 class HandshakeError(ConnectionError):
     """Noise/WA handshake failure."""
 
@@ -31,6 +66,10 @@ class EncodeError(ProtocolError):
 
 class AuthError(PyLeysError):
     """Authentication / credential store failure."""
+
+
+class AuthFileCorruptError(AuthError):
+    """An auth JSON file exists but cannot be decoded as valid auth state."""
 
 
 class SignalError(PyLeysError):

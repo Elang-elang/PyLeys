@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import http.client
 import json
 import mimetypes
@@ -74,6 +75,15 @@ from .models import MediaUpload
 
 _MEDIA_TEMP_PATHS: ContextVar[list[Path] | None] = ContextVar(
     "pyleys_media_temp_paths", default=None
+)
+_MESSAGE_ASSOCIATION: ContextVar[Mapping[str, Any] | None] = ContextVar(
+    "pyleys_message_association", default=None
+)
+_NEWSLETTER_MEDIA: ContextVar[tuple[str, str] | None] = ContextVar(
+    "pyleys_newsletter_media", default=None
+)
+_NEWSLETTER_MUTATION: ContextVar[tuple[str, WAMessageKey] | None] = ContextVar(
+    "pyleys_newsletter_mutation", default=None
 )
 
 if TYPE_CHECKING:
@@ -163,6 +173,133 @@ class _MessageMixin(_ClientContext):
             if temporary_source:
                 source_path.unlink(missing_ok=True)
 
+    async def _prepare_media_upload(
+        self,
+        jid: str,
+        data: bytes | Path,
+        *,
+        media_type: str,
+        timeout_s: float,
+    ) -> tuple[EncryptedMediaFile | None, MediaUpload]:
+        if jid.endswith("@newsletter"):
+            upload = await self._upload_newsletter_media(
+                data, media_type=media_type, timeout_s=timeout_s
+            )
+            _NEWSLETTER_MEDIA.set((media_type, upload.handle or ""))
+            return None, upload
+        return await self._encrypt_upload_source(data, media_type=media_type, timeout_s=timeout_s)
+
+    @staticmethod
+    def _set_media_upload_fields(
+        message: Any, encrypted: EncryptedMediaFile | None, upload: MediaUpload
+    ) -> None:
+        message.url = upload.media_url
+        message.directPath = upload.direct_path
+        message.fileSha256 = encrypted.file_sha256 if encrypted else (upload.file_sha256 or b"")
+        message.fileLength = encrypted.file_length if encrypted else (upload.file_length or 0)
+        message.mediaKeyTimestamp = int(time.time())
+        if encrypted:
+            message.mediaKey = encrypted.media_key
+            message.fileEncSha256 = encrypted.file_enc_sha256
+
+    async def _upload_newsletter_media(
+        self, data: bytes | Path, *, media_type: str, timeout_s: float
+    ) -> MediaUpload:
+        source_path = data
+        temporary_source = not isinstance(data, Path)
+        if temporary_source:
+
+            def write_source() -> Path:
+                fd, name = tempfile.mkstemp(prefix="pyleys-newsletter-", suffix=".media")
+                path = Path(name)
+                try:
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(data)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+                return path
+
+            source_path = await asyncio.to_thread(write_source)
+
+        try:
+            assert isinstance(source_path, Path)
+            digest = await asyncio.to_thread(self._sha256_file, source_path)
+            info = await self.socket.refresh_media_conn(force=False)
+            hosts = info.hosts or []
+            if not hosts:
+                from ..socket import MediaHost
+
+                hosts = [MediaHost(hostname="mmg.whatsapp.net")]
+
+            last_error: Exception | None = None
+            for attempt in range(2):
+                for host in hosts:
+                    size = source_path.stat().st_size
+                    if (
+                        host.max_content_length_bytes is not None
+                        and size > host.max_content_length_bytes
+                    ):
+                        continue
+                    url = build_upload_url(
+                        hostname=host.hostname,
+                        auth=info.auth,
+                        media_type=media_type,
+                        file_enc_sha256=digest,
+                        newsletter=True,
+                    )
+                    try:
+                        body = await asyncio.to_thread(
+                            self._upload_media_post_file,
+                            url,
+                            source_path,
+                            timeout_s=timeout_s,
+                        )
+                        response = parse_upload_response(body)
+                        direct_path = response.get("direct_path")
+                        media_url = response.get("url")
+                        handle = response.get("handle")
+                        if not isinstance(direct_path, str) or not direct_path:
+                            raise MediaUploadError("newsletter upload omitted direct_path")
+                        if not isinstance(handle, str) or not handle:
+                            raise MediaUploadError("newsletter upload omitted handle")
+                        if not isinstance(media_url, str) or not media_url:
+                            media_url = url_from_direct_path(direct_path)
+                        return MediaUpload(
+                            media_url=media_url,
+                            direct_path=direct_path,
+                            handle=handle,
+                            file_sha256=digest,
+                            file_length=size,
+                        )
+                    except (
+                        MediaUploadError,
+                        urllib.error.URLError,
+                        OSError,
+                        TimeoutError,
+                        ValueError,
+                        UnicodeError,
+                        http.client.HTTPException,
+                    ) as exc:
+                        last_error = exc
+                if attempt == 0:
+                    info = await self.socket.refresh_media_conn(force=True)
+                    hosts = info.hosts or hosts
+            raise MediaUploadError(
+                str(last_error) if last_error else "newsletter media upload failed"
+            )
+        finally:
+            if temporary_source:
+                source_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _sha256_file(path: Path) -> bytes:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(64 * 1024):
+                digest.update(chunk)
+        return digest.digest()
+
     async def send_message(
         self,
         jid: str,
@@ -172,11 +309,30 @@ class _MessageMixin(_ClientContext):
     ) -> str:
         paths: list[Path] = []
         token = _MEDIA_TEMP_PATHS.set(paths)
+        newsletter_token = _NEWSLETTER_MEDIA.set(None)
+        mutation = None
+        if isinstance(content, Mapping):
+            if isinstance(content.get("delete"), WAMessageKey):
+                mutation = ("delete", content["delete"])
+            elif isinstance(content.get("edit"), Mapping) and isinstance(
+                content["edit"].get("key"), WAMessageKey
+            ):
+                mutation = ("edit", content["edit"]["key"])
+        mutation_token = _NEWSLETTER_MUTATION.set(mutation)
+        association = kw_send_options.get("association")
+        if association is None and send_options is not None:
+            association = send_options.get("association")
+        if association is None and isinstance(content, Mapping):
+            association = content.get("association")
+        association_token = _MESSAGE_ASSOCIATION.set(association)
         try:
             return await self._send_message_impl(
                 jid, content, send_options=send_options, **kw_send_options
             )
         finally:
+            _NEWSLETTER_MUTATION.reset(mutation_token)
+            _NEWSLETTER_MEDIA.reset(newsletter_token)
+            _MESSAGE_ASSOCIATION.reset(association_token)
             _MEDIA_TEMP_PATHS.reset(token)
             for path in paths:
                 path.unlink(missing_ok=True)
@@ -202,6 +358,7 @@ class _MessageMixin(_ClientContext):
             "view_once",
             "status_jid_list",
             "additional_nodes",
+            "association",
         }
         unknown = set(relay_options) - allowed
         if unknown:
@@ -220,6 +377,7 @@ class _MessageMixin(_ClientContext):
             view_once=relay_options.get("view_once", False),
             status_jid_list=relay_options.get("status_jid_list"),
             additional_nodes=relay_options.get("additional_nodes"),
+            association=relay_options.get("association"),
         )
 
     async def _send_message_impl(
@@ -291,6 +449,25 @@ class _MessageMixin(_ClientContext):
         options.update(send_options or {})
         if kw_send_options:
             options.update(kw_send_options)
+        association = options.pop("association", None)
+        if association is not None and not isinstance(association, Mapping):
+            raise TypeError("association must be a mapping")
+        if jid.endswith("@newsletter") and kind == "product":
+            raise ValueError("product messages are not supported in newsletters")
+        if jid.endswith("@newsletter") and options.get("view_once"):
+            raise ValueError("view-once media is not supported in newsletters")
+        if isinstance(association, Mapping) and association.get("type") in {
+            "HD",
+            "HEVC_VIDEO_DUAL_UPLOAD",
+        }:
+            if kind not in {"image", "video"} or options.get("view_once"):
+                raise ValueError("HD associations require a non-view-once image or video")
+            if jid == STATUS_JID or jid.endswith("@broadcast"):
+                raise ValueError("HD associations are not supported for status or broadcasts")
+            if association.get("type") == "HEVC_VIDEO_DUAL_UPLOAD" and kind != "video":
+                raise ValueError("HEVC_VIDEO_DUAL_UPLOAD requires video content")
+            if options.get("gif_playback"):
+                raise ValueError("HD associations are not supported for GIF videos")
 
         common = cast(
             RelayOptions,
@@ -1372,18 +1549,13 @@ class _MessageMixin(_ClientContext):
 
         from ..proto import WAProto_pb2 as proto
 
-        enc, up = await self._encrypt_upload_source(
-            data, media_type="image", timeout_s=upload_timeout_s
+        enc, up = await self._prepare_media_upload(
+            jid, data, media_type="image", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
         im = msg.imageMessage
-        im.url = up.media_url
-        im.directPath = up.direct_path
-        im.mediaKey = enc.media_key
-        im.fileSha256 = enc.file_sha256
-        im.fileEncSha256 = enc.file_enc_sha256
-        im.fileLength = int(enc.file_length)
+        self._set_media_upload_fields(im, enc, up)
         im.mimetype = mimetype
         im.mediaKeyTimestamp = int(time.time())
         if view_once:
@@ -1433,18 +1605,13 @@ class _MessageMixin(_ClientContext):
         from ..media import probe_ogg_opus_duration_s
         from ..proto import WAProto_pb2 as proto
 
-        enc, up = await self._encrypt_upload_source(
-            data, media_type="ptt", timeout_s=upload_timeout_s
+        enc, up = await self._prepare_media_upload(
+            jid, data, media_type="ptt", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
         am = msg.audioMessage
-        am.url = up.media_url
-        am.directPath = up.direct_path
-        am.mediaKey = enc.media_key
-        am.fileSha256 = enc.file_sha256
-        am.fileEncSha256 = enc.file_enc_sha256
-        am.fileLength = int(enc.file_length)
+        self._set_media_upload_fields(am, enc, up)
         am.mimetype = mimetype
         am.ptt = True
         am.mediaKeyTimestamp = int(time.time())
@@ -1499,18 +1666,13 @@ class _MessageMixin(_ClientContext):
         """Upload and send a regular audio message (not a voice note)."""
         from ..proto import WAProto_pb2 as proto
 
-        enc, up = await self._encrypt_upload_source(
-            data, media_type="audio", timeout_s=upload_timeout_s
+        enc, up = await self._prepare_media_upload(
+            jid, data, media_type="audio", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
         am = msg.audioMessage
-        am.url = up.media_url
-        am.directPath = up.direct_path
-        am.mediaKey = enc.media_key
-        am.fileSha256 = enc.file_sha256
-        am.fileEncSha256 = enc.file_enc_sha256
-        am.fileLength = int(enc.file_length)
+        self._set_media_upload_fields(am, enc, up)
         am.mimetype = mimetype
         am.mediaKeyTimestamp = int(time.time())
         if view_once:
@@ -1557,18 +1719,13 @@ class _MessageMixin(_ClientContext):
 
         from ..proto import WAProto_pb2 as proto
 
-        enc, up = await self._encrypt_upload_source(
-            data, media_type="document", timeout_s=upload_timeout_s
+        enc, up = await self._prepare_media_upload(
+            jid, data, media_type="document", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
         dm = msg.documentMessage
-        dm.url = up.media_url
-        dm.directPath = up.direct_path
-        dm.mediaKey = enc.media_key
-        dm.fileSha256 = enc.file_sha256
-        dm.fileEncSha256 = enc.file_enc_sha256
-        dm.fileLength = int(enc.file_length)
+        self._set_media_upload_fields(dm, enc, up)
         dm.mimetype = mimetype
         dm.mediaKeyTimestamp = int(time.time())
         dm.fileName = filename or "file"
@@ -1627,8 +1784,9 @@ class _MessageMixin(_ClientContext):
         from ..proto import WAProto_pb2 as proto
 
         media_type = "gif" if gif_playback else "video"
-        enc, up = await self._encrypt_upload_source(
-            data, media_type=media_type, timeout_s=upload_timeout_s
+        upload_type = media_type
+        enc, up = await self._prepare_media_upload(
+            jid, data, media_type=upload_type, timeout_s=upload_timeout_s
         )
 
         if seconds is None:
@@ -1641,12 +1799,7 @@ class _MessageMixin(_ClientContext):
 
         msg = proto.Message()
         vm = msg.videoMessage
-        vm.url = up.media_url
-        vm.directPath = up.direct_path
-        vm.mediaKey = enc.media_key
-        vm.fileSha256 = enc.file_sha256
-        vm.fileEncSha256 = enc.file_enc_sha256
-        vm.fileLength = int(enc.file_length)
+        self._set_media_upload_fields(vm, enc, up)
         vm.mimetype = mimetype
         vm.mediaKeyTimestamp = int(time.time())
         vm.gifPlayback = bool(gif_playback)
@@ -1722,18 +1875,15 @@ class _MessageMixin(_ClientContext):
                 width = width or size[0]
                 height = height or size[1]
 
-        enc, up = await self._encrypt_upload_source(
-            data, media_type="sticker", timeout_s=upload_timeout_s
+        if jid.endswith("@newsletter") and audio_data is not None:
+            raise ValueError("audio stickers are not supported in newsletters")
+        enc, up = await self._prepare_media_upload(
+            jid, data, media_type="sticker", timeout_s=upload_timeout_s
         )
 
         msg = proto.Message()
         sm = msg.stickerMessage
-        sm.url = up.media_url
-        sm.directPath = up.direct_path
-        sm.mediaKey = enc.media_key
-        sm.fileSha256 = enc.file_sha256
-        sm.fileEncSha256 = enc.file_enc_sha256
-        sm.fileLength = int(enc.file_length)
+        self._set_media_upload_fields(sm, enc, up)
         sm.mimetype = mimetype
         sm.mediaKeyTimestamp = int(time.time())
         if width is not None:
@@ -1751,16 +1901,11 @@ class _MessageMixin(_ClientContext):
         if png_thumbnail is not None:
             sm.pngThumbnail = bytes(png_thumbnail)
         if audio_data is not None:
-            audio_enc, audio_up = await self._encrypt_upload_source(
-                audio_data, media_type="audio", timeout_s=upload_timeout_s
+            audio_enc, audio_up = await self._prepare_media_upload(
+                jid, audio_data, media_type="audio", timeout_s=upload_timeout_s
             )
             audio = sm.audioMessage
-            audio.url = audio_up.media_url
-            audio.directPath = audio_up.direct_path
-            audio.mediaKey = audio_enc.media_key
-            audio.fileSha256 = audio_enc.file_sha256
-            audio.fileEncSha256 = audio_enc.file_enc_sha256
-            audio.fileLength = int(audio_enc.file_length)
+            self._set_media_upload_fields(audio, audio_enc, audio_up)
             audio.mimetype = "audio/ogg; codecs=opus"
             audio.mediaKeyTimestamp = int(time.time())
             audio.seconds = int(audio_seconds or 0)
@@ -2138,8 +2283,61 @@ class _MessageMixin(_ClientContext):
         view_once: bool = False,
         status_jid_list: list[str] | None = None,
         additional_nodes: list[BinaryNode] | None = None,
+        association: Mapping[str, Any] | None = None,
     ) -> str:
         from ..proto import WAProto_pb2 as proto
+
+        if association is None:
+            association = _MESSAGE_ASSOCIATION.get()
+        if association is not None:
+            association_type = association.get("type")
+            parent = association.get("parent")
+            message_index = association.get("message_index", 0)
+            if not isinstance(association_type, (str, int)) or isinstance(association_type, bool):
+                raise TypeError("association.type must be a protobuf enum name or integer")
+            if not isinstance(parent, (WAMessage, QuotedMessage, WAMessageKey)):
+                raise TypeError("association.parent must be a WAMessage, QuotedMessage, or key")
+            if (
+                not isinstance(message_index, int)
+                or isinstance(message_index, bool)
+                or message_index < 0
+            ):
+                raise TypeError("association.message_index must be a non-negative integer")
+            key, _ = _quoted_message_parts(parent)
+            enum = proto.MessageAssociation.AssociationType
+            if association_type == "HD":
+                if jid == STATUS_JID or jid.endswith("@broadcast"):
+                    raise ValueError("HD associations are not supported for status or broadcasts")
+                if msg.HasField("imageMessage"):
+                    association_type = "HD_IMAGE_DUAL_UPLOAD"
+                elif (
+                    msg.HasField("videoMessage")
+                    and not view_once
+                    and not msg.videoMessage.gifPlayback
+                ):
+                    association_type = "HD_VIDEO_DUAL_UPLOAD"
+                else:
+                    raise ValueError("HD association requires a non-view-once image or video")
+            if association_type == "HEVC_VIDEO_DUAL_UPLOAD" and (
+                jid == STATUS_JID or jid.endswith("@broadcast")
+            ):
+                raise ValueError("HEVC associations are not supported for status or broadcasts")
+            if association_type == "HEVC_VIDEO_DUAL_UPLOAD" and (
+                not msg.HasField("videoMessage") or view_once or msg.videoMessage.gifPlayback
+            ):
+                raise ValueError("HEVC association requires a non-view-once, non-GIF video")
+            try:
+                if isinstance(association_type, str):
+                    association_value = enum.Value(association_type)
+                else:
+                    enum.Name(association_type)
+                    association_value = association_type
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"unknown message association type: {association_type!r}") from exc
+            target = msg.messageContextInfo.messageAssociation
+            target.associationType = association_value
+            target.parentMessageKey.CopyFrom(_proto_message_key(proto, key))
+            target.messageIndex = message_index
 
         if quoted is not None and not jid.endswith("@newsletter"):
             quoted_key, quoted_message = _quoted_message_parts(quoted)
@@ -2224,6 +2422,7 @@ class _MessageMixin(_ClientContext):
     ) -> str:
         """Send the protobuf plaintext envelope used by WhatsApp newsletters."""
         inner = normalize_message_content(msg)
+        mutation = _NEWSLETTER_MUTATION.get()
         if inner.HasField("reactionMessage"):
             stanza_type = "reaction"
         elif any(
@@ -2247,41 +2446,89 @@ class _MessageMixin(_ClientContext):
         else:
             stanza_type = "text"
 
-        msg_id = self.signal.new_message_id()
+        mutation_mode, mutation_key = mutation if mutation else (None, None)
+        if mutation_key is not None:
+            if mutation_key.remote_jid != jid or not mutation_key.from_me:
+                raise ValueError(
+                    "newsletter edits and deletes require your own post in this channel"
+                )
+            if mutation_mode == "delete" and not mutation_key.server_id:
+                raise ValueError("newsletter deletes require the post server_id")
+            if mutation_mode == "edit" and not inner.protocolMessage.HasField("editedMessage"):
+                raise ValueError("newsletter edit requires edited text content")
+
+        msg_id = mutation_key.id if mutation_key else self.signal.new_message_id()
         tag_event = f"tag:{msg_id}"
-        fut = self.socket.events.wait_for_future(tag_event) if wait_ack else None
-        await self.socket.send_node(
-            BinaryNode(
-                tag="message",
-                attrs={"id": msg_id, "to": jid, "type": stanza_type},
-                content=[BinaryNode(tag="plaintext", attrs={}, content=msg.SerializeToString())],
-            )
+        newsletter_media = _NEWSLETTER_MEDIA.get()
+        attrs = {"id": msg_id, "to": jid, "type": stanza_type}
+        plaintext_attrs: dict[str, str] = {}
+        if mutation_mode:
+            attrs["edit"] = "3" if mutation_mode == "edit" else "8"
+            attrs["type"] = "text"
+            if mutation_mode == "delete" and mutation_key is not None:
+                attrs["server_id"] = mutation_key.server_id or ""
+        elif stanza_type == "media":
+            if newsletter_media is not None and newsletter_media[1]:
+                media_type, handle = newsletter_media
+                attrs["media_id"] = handle
+                plaintext_attrs["mediatype"] = media_type
+            elif inner.HasField("contactMessage") or inner.HasField("contactsArrayMessage"):
+                plaintext_attrs["mediatype"] = "vcard"
+            else:
+                raise MediaUploadError("newsletter media message is missing its upload handle")
+        plaintext = (
+            inner.protocolMessage.editedMessage.SerializeToString()
+            if mutation_mode == "edit"
+            else None
+            if mutation_mode == "delete"
+            else msg.SerializeToString()
         )
-        if fut is not None:
-            try:
+        plaintext_node = BinaryNode(tag="plaintext", attrs=plaintext_attrs, content=plaintext)
+        fut = self.socket.events.wait_for_future(tag_event) if wait_ack else None
+        try:
+            await self.socket.send_node(
+                BinaryNode(tag="message", attrs=attrs, content=[plaintext_node])
+            )
+            if fut is not None:
                 ack = await asyncio.wait_for(fut, timeout=timeout_s)
-            finally:
+        finally:
+            if fut is not None:
                 self.socket.events._remove_waiter_future(tag_event, fut)
-            if isinstance(ack, BinaryNode) and ack.attrs.get("class") == "message":
-                error = ack.attrs.get("error")
-                if error:
-                    raise SendRejectedError(code=str(error), ack_attrs=dict(ack.attrs))
+        if fut is not None and isinstance(ack, BinaryNode) and ack.attrs.get("class") == "message":
+            error = ack.attrs.get("error")
+            if error:
+                raise SendRejectedError(code=str(error), ack_attrs=dict(ack.attrs))
+            server_id = ack.attrs.get("server_id")
+            if server_id and not mutation_mode:
+                key = WAMessageKey(remote_jid=jid, id=msg_id, from_me=True, server_id=server_id)
+                await self.socket.events.emit(
+                    "messages.update",
+                    [{"key": key, "update": {"key": key, "status": "server_ack"}}],
+                )
 
         me = self.socket.auth.creds.me
         timestamp_s = int(time.time())
         await self._store_write(self.store.upsert_chat, ChatInfo(jid=jid))
-        await self._store_write(
-            self.store.add_message,
-            MessageInfo(
-                id=msg_id,
-                chat_jid=jid,
-                sender_jid=jid_normalized_user(me.id) if me else None,
-                timestamp_s=timestamp_s,
-                text=extract_message_text(inner),
-                from_me=True,
-                raw=msg,
-            ),
-        )
+        if mutation_mode == "delete" and mutation_key is not None:
+            await self.socket.events.emit("messages.delete", {"keys": [mutation_key]})
+        elif mutation_mode == "edit" and mutation_key is not None:
+            await self.socket.events.emit(
+                "messages.update",
+                [{"key": mutation_key, "update": {"message": inner.protocolMessage.editedMessage}}],
+            )
+        else:
+            await self._store_write(
+                self.store.add_message,
+                MessageInfo(
+                    id=msg_id,
+                    chat_jid=jid,
+                    sender_jid=jid_normalized_user(me.id) if me else None,
+                    timestamp_s=timestamp_s,
+                    text=extract_message_text(inner),
+                    from_me=True,
+                    raw=msg,
+                ),
+            )
         return msg_id
 
     async def _send_message_once(
@@ -2861,10 +3108,11 @@ class _MessageMixin(_ClientContext):
 
         to_fetch: list[str] = []
         for jid in jids:
-            with contextlib.suppress(Exception):
-                if await self.signal.validate_session(jid):
-                    continue
-            to_fetch.append(jid)
+            signal_jid = self.signal.resolve_jid(jid)
+            if await self.signal.validate_session(signal_jid):
+                continue
+            if signal_jid not in to_fetch:
+                to_fetch.append(signal_jid)
 
         if not to_fetch:
             return
@@ -2887,8 +3135,13 @@ class _MessageMixin(_ClientContext):
 
         bundles = self._parse_encrypt_iq(res)
         for jid, bundle in bundles.items():
-            with contextlib.suppress(Exception):
-                await self.signal.inject_outgoing_session(jid, bundle)
+            await self.signal.inject_outgoing_session(jid, bundle)
+
+        missing = [jid for jid in to_fetch if not await self.signal.validate_session(jid)]
+        if missing:
+            raise SignalError(
+                "WhatsApp did not provide usable Signal sessions for: " + ", ".join(missing)
+            )
 
     def _parse_encrypt_iq(self, stanza: BinaryNode) -> dict[str, PreKeyBundle]:
         from ..signal.repository import PreKeyBundle, PreKeyBundleKey

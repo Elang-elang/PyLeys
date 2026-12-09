@@ -9,10 +9,19 @@ All notable changes to PyLeys are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.5b5] - 2026-12-09
+
+### Changed
+
+- Device and browser profiles have been tested successfully for WhatsApp linking. Documentation now recommends `Devices` for `SocketConfig.browser` and retains `Browsers` as the legacy tuple API.
+- Public API documentation and examples use `WAClient` as the high-level client name.
+
 ## [0.1.5b0] - 2026-12-06
 
 ### Added
 
+- `Devices` profiles for desktop, app, and browser identities across Windows, Mac OS, Ubuntu/Linux, Chrome OS, Android, iOS, and iPad; legacy `Browsers` tuples remain supported.
+- Standalone `pyleys-cli` distribution with `init`/`run`, a TOML configuration, and message callbacks.
 - `get_latest_version()` fetches the current WhatsApp Web version from `sw.js`; `SocketConfig.version` now resolves `"latest"` on first connection.
 - `EventError` replaces the old `EventEmitterError` public name.
 - Optional FFmpeg-based media normalization and waveform generation for outgoing media.
@@ -26,6 +35,11 @@ All notable changes to PyLeys are documented here. The format follows
 - Failed socket handshakes now close and reset the partial connection; persistent auth stores use an exclusive cross-process lease while connected.
 - Auth file writes use unpredictable, exclusive temporary files. Outgoing media paths are staged, encrypted, and uploaded using bounded file chunks.
 - With FFmpeg and ffprobe available, outgoing images, voice notes, videos, raster stickers, and sticker audio are normalized to compatible formats. Without them, existing behavior remains; media downloads are unchanged.
+
+### Fixed
+
+- Windows Desktop now advertises `WIN_HYBRID`; browser profiles stay on `WEB_BROWSER`, App payloads omit `webInfo`, and pairing displays use browser/OS labels.
+- Signal session lookup now resolves mapped phone-number JIDs to LIDs for every message variant and reports failed pre-key setup before encryption.
 
 ## [0.1.0a3] - 2026-11-30
 
@@ -41,7 +55,7 @@ All notable changes to PyLeys are documented here. The format follows
 - Media requests pin the validated DNS address through the HTTP/TLS connection and expose `download_message_media_stream()` for chunked decrypted output.
 - Pairing-code requests now return `None` unless the auth state is both unregistered and missing a linked identity.
 - `download_message_media(..., stream=True)` now returns the typed media async iterator while preserving the default bytes result.
-- Client, Signal, and app-state exceptions now share the public `PyLeysError` hierarchy; `WAClient` is exported as a `WhatsAppClient` alias.
+- Client, Signal, and app-state exceptions now share the public `PyLeysError` hierarchy; `WAClient` is exported as the high-level client name.
 - `send_message()` now follows Baileys' content mapping shape; text uses `{"text": ...}`.
 - Sticker audio is sent through the `sticker` content with optional sibling `audio` fields.
 - Split the high-level client into domain mixins under `pyleys.client`.

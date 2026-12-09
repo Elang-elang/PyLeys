@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sqlite3
 import tempfile
 from collections.abc import Mapping
@@ -10,12 +11,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from ..exceptions import AuthError
+from ..exceptions import AuthError, AuthFileCorruptError
 from ..utils import json as bufferjson
 from .creds import AuthenticationCreds
 from .lease import AuthLease
 from .serde import creds_from_dict
 from .state import SignalKeyStore
+from .transaction import TransactionalSignalKeyStore
 from .utils import init_auth_creds
 
 _SINGLE_FILE_LOCKS: dict[Path, asyncio.Lock] = {}
@@ -37,7 +39,10 @@ class _SingleFileDocument:
             raw = await asyncio.to_thread(self.path.read_text, "utf-8")
         except FileNotFoundError:
             return {}
-        value = bufferjson.loads(raw)
+        try:
+            value = bufferjson.loads(raw)
+        except (ValueError, TypeError, UnicodeError) as exc:
+            raise AuthFileCorruptError(f"auth file {self.path} contains invalid JSON") from exc
         if not isinstance(value, dict):
             raise AuthError(f"auth file {self.path} must contain a JSON object")
         return value
@@ -55,6 +60,10 @@ class _SingleFileDocument:
                 os.chmod(temp_path, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as stream:
                     stream.write(data)
+                if self.path.exists():
+                    backup_path = self.path.with_name(f"{self.path.name}.bak")
+                    shutil.copyfile(self.path, backup_path)
+                    os.chmod(backup_path, 0o600)
                 os.replace(temp_path, self.path)
                 os.chmod(self.path, 0o600)
             finally:
@@ -79,6 +88,13 @@ class SingleFileKeyStore:
         keys = data.get("keys", {})
         entries = keys.get(key_type, {}) if isinstance(keys, dict) else {}
         return {key_id: entries.get(key_id) for key_id in ids}
+
+    async def list_ids(self, key_type: str) -> list[str]:
+        async with self._document.lock:
+            data = await self._document.read()
+        keys = data.get("keys", {})
+        entries = keys.get(key_type, {}) if isinstance(keys, dict) else {}
+        return sorted(entries) if isinstance(entries, dict) else []
 
     async def set(self, data: Mapping[str, Mapping[str, Any | None]]) -> None:
         async with self._document.lock:
@@ -108,7 +124,7 @@ class SingleFileAuthState:
     def __init__(self, document: _SingleFileDocument, creds: AuthenticationCreds) -> None:
         self._document = document
         self.creds = creds
-        self.keys: SignalKeyStore = SingleFileKeyStore(document)
+        self.keys: SignalKeyStore = TransactionalSignalKeyStore(SingleFileKeyStore(document))
 
     @classmethod
     async def load(cls, path: str | Path) -> SingleFileAuthState:
@@ -176,6 +192,18 @@ class SQLiteKeyStore:
         async with self._lock:
             return await asyncio.to_thread(self._get, key_type, ids)
 
+    async def list_ids(self, key_type: str) -> list[str]:
+        async with self._lock:
+            return await asyncio.to_thread(self._list_ids, key_type)
+
+    def _list_ids(self, key_type: str) -> list[str]:
+        with closing(_sqlite_connect(self._path)) as connection:
+            rows = connection.execute(
+                "SELECT key_id FROM pyleys_auth_keys WHERE key_type = ? ORDER BY key_id",
+                (key_type,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
     def _get(self, key_type: str, ids: list[str]) -> dict[str, Any]:
         with closing(_sqlite_connect(self._path)) as connection:
             rows = connection.execute(
@@ -220,7 +248,7 @@ class SQLiteAuthState:
         self.path = path
         self.creds = creds
         self._lock = asyncio.Lock()
-        self.keys: SignalKeyStore = SQLiteKeyStore(path, self._lock)
+        self.keys: SignalKeyStore = TransactionalSignalKeyStore(SQLiteKeyStore(path, self._lock))
 
     @classmethod
     async def load(cls, path: str | Path) -> SQLiteAuthState:

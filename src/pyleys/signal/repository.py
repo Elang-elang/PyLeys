@@ -13,6 +13,7 @@ from ..crypto.aes import aes_decrypt_cbc_pkcs7, aes_encrypt_cbc_pkcs7
 from ..crypto.curve import Curve25519Provider, DefaultCurve25519Provider
 from ..crypto.hkdf import hmac_sha256
 from ..exceptions import SignalError, SignalMacError
+from ..wabinary.jid import jid_decode, jid_encode, jid_normalized_user
 from .address import SignalAddress, jid_to_signal_address
 from .kdf import kdf_chain, kdf_message_keys, kdf_root, kdf_text
 from .util import (
@@ -231,12 +232,41 @@ class SignalRepository:
         self._store = _SignalProtocolStore(auth)
         self._curve = curve or DefaultCurve25519Provider()
         self._locks: dict[str, asyncio.Lock] = {}
+        self._pn_to_lid: dict[str, str] = {}
         # Discovered MAC input variant. WhatsApp/libsignal should be consistent; we learn
         # it from any successfully verified inbound message and then use it for outbound too.
         self._mac_mode: str | None = None
 
     def jid_to_address(self, jid: str) -> SignalAddress:
-        return jid_to_signal_address(jid)
+        return jid_to_signal_address(self.resolve_jid(jid))
+
+    def remember_lid_mapping(self, jid_a: str, jid_b: str) -> None:
+        """Remember the PN-to-LID identity used to address Signal sessions."""
+        a = jid_decode(jid_a)
+        b = jid_decode(jid_b)
+        if not a or not b:
+            return
+        if a.server in {"s.whatsapp.net", "hosted"} and b.server in {"lid", "hosted.lid"}:
+            pn, lid = jid_a, jid_b
+        elif b.server in {"s.whatsapp.net", "hosted"} and a.server in {"lid", "hosted.lid"}:
+            pn, lid = jid_b, jid_a
+        else:
+            return
+        pn_base = jid_normalized_user(pn)
+        lid_base = jid_normalized_user(lid)
+        if pn_base and lid_base:
+            self._pn_to_lid[pn_base] = lid_base
+
+    def resolve_jid(self, jid: str) -> str:
+        """Resolve a PN JID to its LID while preserving an explicit device ID."""
+        decoded = jid_decode(jid)
+        if not decoded or decoded.server not in {"s.whatsapp.net", "hosted"}:
+            return jid
+        lid_jid = self._pn_to_lid.get(jid_normalized_user(jid))
+        lid = jid_decode(lid_jid)
+        if not lid or not lid.user:
+            return jid
+        return jid_encode(lid.user, lid.server, decoded.device)
 
     def _lock_for(self, addr: str) -> asyncio.Lock:
         lock = self._locks.get(addr)

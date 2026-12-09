@@ -232,7 +232,6 @@ class AsyncEventEmitter:
                 await _call(listener, *args, **kwargs)
             except Exception as exc:
                 await self._report_listener_error(event, _event_value(args, kwargs), exc)
-                raise
 
         public_listeners = self._listeners.get(event, [])
         if public_listeners:

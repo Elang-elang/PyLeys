@@ -136,6 +136,9 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
+!.env.*.example
 .envrc
 .venv
 env/
@@ -197,6 +200,15 @@ cython_debug/
 # Local WhatsApp auth state (do not commit)
 /auth/
 /auth-*/
+auth*.json
+*auth*.sqlite*
+*auth*.db
+creds.json
+creds.json.bak
+session*.json
+/sessions/
+*.pyleys.lock
+/PyLeys.toml
 manual_tests/*
 /manual_test/
 pyleys.sqlite3

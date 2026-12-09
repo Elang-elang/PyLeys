@@ -4,12 +4,12 @@ import asyncio
 import contextlib
 from pathlib import Path
 
-from pyleys import WhatsAppClient
+from pyleys import WAClient
 
 
 async def main() -> None:
     auth_dir = Path("./auth").resolve()
-    client, auth_state = await WhatsAppClient.from_auth_folder(str(auth_dir))
+    client, auth_state = await WAClient.from_auth_folder(str(auth_dir))
 
     last_qr: str | None = None
 

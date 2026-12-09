@@ -5,6 +5,7 @@ import hashlib
 import json
 import secrets
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, Literal
 
 from google.protobuf.message import Message as ProtoMessage
@@ -31,6 +32,7 @@ class WAMessageKey:
     id: str
     from_me: bool
     participant: str | None = None
+    server_id: str | None = dataclass_field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

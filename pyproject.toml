@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyleys"
-version = "0.1.5b0"
+version = "0.1.5b5"
 description = "Async Python client for the WhatsApp Web protocol, inspired by Baileys."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -47,6 +47,7 @@ dev = [
   "types-protobuf>=4.25.0.20240417",
 ]
 qrcode = ["qrcode>=7.4.2"]
+all = ["qrcode>=7.4.2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

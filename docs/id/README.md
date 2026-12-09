@@ -82,24 +82,29 @@ Instal dari PyPI:
 python -m pip install pyleys
 ```
 
-Opsional untuk output QR cantik di terminal dan file SVG:
+Pasang CLI terminal terpisah untuk wizard setup dan REPL:
 
 ```bash
-python -m pip install "pyleys[qrcode]"
+python -m pip install pyleys-cli
 ```
+
+Contoh `examples/login_qr.py` dan `examples/simple_cli.py` juga dapat merender QR
+sebagai teks terminal dan SVG dengan `python -m pip install "pyleys[qrcode]"`.
+Extra core `pyleys[all]` memasang seluruh dependency opsional library; extra ini
+tidak memasang package CLI yang terpisah.
 
 ## Mulai cepat
 
 ```python
 import asyncio
 
-from pyleys import Browsers, SocketConfig, make_wa_client
+from pyleys import Devices, SocketConfig, make_wa_client
 
 
 async def main() -> None:
     client = await make_wa_client(
         auth_folder="./auth",
-        config=SocketConfig(browser=Browsers.mac_os("Chrome"), country_code="ID"),
+        config=SocketConfig(browser=Devices.mac_os.chrome(), country_code="ID"),
     )
 
     async def on_update(update) -> None:
@@ -284,17 +289,21 @@ agar batas socket, tipe, utility, dan protokol tetap terlihat.
 
 ## Contoh
 
-Kitchen sink (interaktif):
+Instal dan inisialisasi package CLI terpisah:
 
 ```bash
-python examples/demo_app.py --auth ./auth --log-nodes
+python -m pip install pyleys-cli
+pyleys-cli init
+pyleys-cli run --mode repl
 ```
 
-CLI sederhana (decrypt + store + kirim teks/media, termasuk `appsync`):
+`init` membuat `PyLeys.toml`; edit konfigurasi auth, socket, dan callback sebelum
+menjalankan. Gunakan `pyleys-cli run --mode listen` untuk menonaktifkan REPL
+interaktif sambil tetap mendengarkan pesan dan menjalankan callback. Fungsi
+callback menerima `(client, MessageUpsert)` dan merupakan kode Python lokal tepercaya.
 
-```bash
-python examples/simple_cli.py --auth ./auth
-```
+Untuk contoh kode yang memakai API Python langsung, lihat
+`examples/simple_cli.py`.
 
 Helper QR saja:
 

@@ -37,14 +37,17 @@ PyLeys requires Python 3.11 or newer. From a PyLeys checkout:
 python -m pip install -e .
 ```
 
+The standalone terminal CLI is installed separately with `python -m pip install pyleys-cli`.
+
 The main imports come from the `pyleys` package:
 
 ```python
 from pyleys import (
     Browsers,
+    Devices,
     MessageUpsert,
     SocketConfig,
-    WhatsAppClient,
+    WAClient,
     make_wa_client,
 )
 from pyleys.messages import extract_message_text
@@ -59,7 +62,7 @@ from pyleys.messages import extract_message_text
 ```python
 import asyncio
 
-from pyleys import Browsers, ConnectionUpdate, MessageUpsert, SocketConfig, make_wa_client
+from pyleys import ConnectionUpdate, Devices, MessageUpsert, SocketConfig, make_wa_client
 from pyleys.messages import extract_message_text
 
 
@@ -67,7 +70,7 @@ async def main() -> None:
     client = await make_wa_client(
         auth_folder="./auth",
         config=SocketConfig(
-            browser=Browsers.appropriate("Chrome"),
+            browser=Devices.mac_os.chrome(),
             country_code="ID",
         ),
     )
@@ -97,7 +100,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-For phone-number pairing, call `await client.request_pairing_code(phone_number)` after `connect()` has opened the socket, then enter the code in WhatsApp → Linked devices → Link with phone number. Pass `safety=True` to skip the request when the auth state is already registered or has a linked identity (`creds.me`).
+For phone-number pairing, call `await client.request_pairing_code(phone_number)` after `connect()` has opened the socket, then enter the code in WhatsApp → Linked devices → Link with phone number. PyLeys returns a code only after WhatsApp accepts the request. A rejection raises `PairingRequestError` with the server `code`, `text`, `backoff`, and conservative `category` (`rate_limited`, `phone_pairing_unavailable`, `ambiguous_bad_request`, `client_compatibility`, `device_profile_rejected`, or `server_rejected`). A 400 `bad-request` is deliberately ambiguous; it does not prove that the selected profile was rejected. Pass `safety=True` to skip the request when the auth state is already registered or has a linked identity (`creds.me`).
 
 ## Socket configuration
 
@@ -107,7 +110,7 @@ For phone-number pairing, call `await client.request_pairing_code(phone_number)`
 | --- | --- | --- |
 | `ws_url` | WhatsApp WebSocket URL | Connection endpoint. |
 | `version` | `"latest"` | Fetches the current WhatsApp Web revision from `sw.js` on first connect. May be set to an explicit version tuple to pin a version. |
-| `browser` | `Browsers.mac_os()` | `(operating_system, browser_name)` tuple. |
+| `browser` | `Browsers.mac_os()` | **Recommended:** `DeviceIdentity` from `Devices`; `Browsers` tuples remain supported for compatibility. |
 | `country_code` | `"US"` | Client country code. |
 | `connect_timeout_s` | `20.0` | Connection/handshake timeout. |
 | `max_size` | `67108864` | Maximum WebSocket frame size in bytes; `None` disables the limit. |
@@ -132,20 +135,54 @@ With the default `version="latest"`, PyLeys fetches the revision during the firs
 access to `web.whatsapp.com/sw.js`. For offline use or a pinned version, pass an explicit
 tuple such as `SocketConfig(version=(2, 3000, revision))`.
 
-Use the `Browsers` helpers to produce valid browser tuples:
+### Device profiles: `Devices` (recommended)
+
+Use `Devices` to choose the companion identity PyLeys advertises during linking.
+The configuration groups profiles by operating system, then selects an app
+(`app()`), desktop (`desktop()`), or a specific browser. The listed profiles have
+been tested for WhatsApp linking:
+
+| Profile | Example |
+| --- | --- |
+| Android, iOS, and iPad apps | `Devices.android.app()`, `Devices.ios.app()`, `Devices.ipad.app()` |
+| Windows, Linux, and macOS desktop | `Devices.windows.desktop()`, `Devices.linux.desktop()`, `Devices.mac_os.desktop()` |
+| Chrome OS, Windows, Linux, and macOS browsers | `Devices.chrome_os.chrome()`, `Devices.windows.edge()`, `Devices.linux.firefox()`, `Devices.mac_os.safari()` |
+
+Browser profiles use the Web identity. With full history enabled, Windows Desktop
+uses the Web user-agent with the `WIN_HYBRID` subplatform; macOS Desktop advertises
+`MACOS` with `DARWIN`. App profiles use their platform-specific user-agent and omit
+`webInfo`. Their pairing-code display is a browser-style label (`Chrome (Android)`,
+for example), while the handshake platform fields identify the requested app profile.
+PyLeys uses the generic web companion ID for App pairing; the native Android ID
+requires server-side attestation, which PyLeys does not implement.
 
 ```python
-Browsers.ubuntu("Chrome")
+Devices.android.app()
+Devices.ios.app()
+Devices.ipad.app()
+Devices.windows.desktop()
+Devices.mac_os.safari()
+Devices.linux.desktop()
+Devices.chrome_os.chrome()
+```
+
+Desktop profiles expose `.browsers` and builders `.chrome()`, `.safari()`,
+`.firefox()`, `.opera()`, and `.edge()`. App profiles expose only `.app()`; using
+an unsupported browser, OS, or manually constructed identity raises `ValueError`
+before the handshake is encoded.
+
+### Legacy browser helpers: `Browsers`
+
+`Browsers` remains available for existing code and returns the legacy
+`(operating_system, browser_name)` tuple. Use typed `Devices` profiles for new code.
+
+```python
 Browsers.mac_os("Chrome")
-Browsers.windows("Chrome")
-Browsers.android("Chrome")
 Browsers.appropriate("Chrome")
 ```
 
-Desktop Web identities are available for Ubuntu/Linux, macOS, and Windows. The
-Android identity is experimental and has no compatibility guarantee; PyLeys does
-not provide an iOS app identity. These are WebSocket client identity profiles,
-not a list of verified native WhatsApp apps.
+Both helpers configure a companion handshake; they do not run the installed
+WhatsApp application.
 
 ## Authentication and session persistence
 
@@ -159,10 +196,10 @@ await make_wa_client(
     auth_database=None,
     config=None,
     store_path=None,
-) -> WhatsAppClient
+) -> WAClient
 ```
 
-Choose at most one auth backend. If none is provided, PyLeys uses the `./auth` folder. The function returns a `WhatsAppClient` with automatic credential persistence installed.
+Choose at most one auth backend. If none is provided, PyLeys uses the `./auth` folder. The function returns a `WAClient` with automatic credential persistence installed.
 
 | Argument | Meaning |
 | --- | --- |
@@ -179,11 +216,11 @@ Passing more than one auth backend raises `ValueError`.
 Use these class constructors when you need to manage persistence yourself. Each returns a `(client, auth_state)` tuple:
 
 ```python
-client, auth_state = await WhatsAppClient.from_auth_folder(
+client, auth_state = await WAClient.from_auth_folder(
     "./auth", config=SocketConfig(), store_path="./cache.sqlite3"
 )
-client, auth_state = await WhatsAppClient.from_auth_file("./session.json")
-client, auth_state = await WhatsAppClient.from_auth_database("./session.sqlite3")
+client, auth_state = await WAClient.from_auth_file("./session.json")
+client, auth_state = await WAClient.from_auth_database("./session.sqlite3")
 ```
 
 Subscribe to `creds.update` and call `save_creds()`:
@@ -203,6 +240,12 @@ Signal keys are written through the same backend key store. Auth layouts:
 | `MultiFileAuthState` | `creds.json` and separate key files in a folder. |
 | `SingleFileAuthState` | Credentials and keys in one JSON file. |
 | `SQLiteAuthState` | Credentials and keys in SQLite tables. |
+
+`auth_state.keys` provides `get(key_type, ids)`, `list_ids(key_type)`,
+`list(key_type)`, `set(mapping)`, `clear()`, and `transact_with(records, work)`.
+`list_ids()` returns stored key IDs for one category. `transact_with()` stages
+key writes for the declared `(key_type, key_id)` records and commits them only
+when `work` returns successfully; it does not make a multi-file commit atomic.
 
 Auth files and databases are protected with restrictive filesystem permissions and atomic file replacement where applicable. Their contents are not encrypted by PyLeys; protect the directory and backups. `auth_folder` stores the default chat cache in `pyleys.sqlite3` inside the auth folder. For `auth_file`, the default cache is `pyleys.sqlite3` beside the auth file. `auth_database` also uses that database for the chat cache unless `store_path` is provided.
 
@@ -326,7 +369,7 @@ Additional protocol events such as `node`, `node.outgoing`, `node.unhandled`, `p
 | `push_name` | `str \| None` | Display name supplied by WhatsApp. |
 | `quoted_message` | `QuotedMessage \| None` | Quoted/replied message with key and text. |
 
-`WAMessageKey` contains `remote_jid`, `id`, `from_me`, and an optional `participant` for group messages.
+`WAMessageKey` contains `remote_jid`, `id`, `from_me`, an optional `participant` for group messages, and `server_id` for newsletter posts when available.
 
 ```python
 from pyleys.messages import extract_message_text
@@ -738,7 +781,7 @@ except MediaRetryError as error:
 
 ## Groups
 
-Group JIDs usually end in `@g.us`. Group APIs are available on `WhatsAppClient`:
+Group JIDs usually end in `@g.us`. Group APIs are available on `WAClient`:
 
 | Method | Result / purpose |
 | --- | --- |
@@ -826,6 +869,22 @@ await client.send_message(
 )
 ```
 
+Image, audio, voice-note, video, document, and sticker posts upload raw media
+through the newsletter media endpoint. View-once and product posts are not
+supported. For your own post, `wait_ack=True` may emit `messages.update` with a
+`WAMessageKey.server_id`; edits and deletes use that key:
+
+```python
+key = WAMessageKey(
+    remote_jid="123456789@newsletter", id=message_id, from_me=True, server_id=server_id
+)
+await client.send_message(key.remote_jid, {"edit": {"key": key, "text": "Corrected announcement"}})
+await client.send_message(key.remote_jid, {"delete": key})
+```
+
+Channel deletion requires the server ID. Edits and deletes apply only to your
+own posts; local storage is not rewritten by these channel mutations.
+
 Channel listeners use `client.on()` like other events: `newsletter.reaction`,
 `newsletter.view`, `newsletter-participants.update`,
 `newsletter-settings.update`, and `messages.upsert` for new posts.
@@ -909,10 +968,10 @@ Main types exported from `pyleys`:
 
 | Type | Description |
 | --- | --- |
-| `WhatsAppClient` | High-level client for events, messages, groups, profiles, and sync. |
-| `WAClient` | Alias for `WhatsAppClient`. |
+| `WAClient` | High-level client for events, messages, groups, profiles, and sync. |
 | `SocketConfig`, `ClientConfig` | Socket and client configuration. |
-| `BrowserIdentity`, `Browsers` | Browser/platform identities. |
+| `BrowserIdentity`, `Browsers` | Legacy browser/platform tuples and helpers. |
+| `DeviceIdentity`, `Devices` | Typed desktop, app, and browser profiles. |
 | `MessageContent`, `SendOptions` | TypedDict for the `send_message()` payload and options. |
 | `ButtonsSpec`, `CarouselSpec`, `ListSpec`, `NativeFlowSpec`, `TemplateButtonsSpec`, `RichHtmlSpec`, `RichResponseSpec` | Interactive and Rich Response payload shapes. |
 | `MessageUpsert`, `WAMessage`, `WAMessageKey` | Message models and identity. |
@@ -925,6 +984,7 @@ Main types exported from `pyleys`:
 | `MediaUpload`, `MediaConnInfo`, `MediaHost` | Media upload results and connection metadata. |
 | `BinaryNode` | Protocol node for call events or low-level socket access. |
 | `PyLeysError` | Library base exception. |
+| `PairingRequestError` | Pairing IQ rejection with server `code`, `text`, `backoff`, and conservative `category` fields. |
 
 Lower-level credential and auth helpers live in `pyleys.auth`; generated
 protobuf bindings live in `pyleys.proto.WAProto_pb2`.
@@ -949,13 +1009,17 @@ protobuf bindings live in `pyleys.proto.WAProto_pb2`.
 `MessageContent` is a union of `TypedDict` shapes: exactly one message-type key
 is required, while option fields apply only to the matching type. `SendOptions`
 contains optional options only; editors and type checkers validate field names
-and types through `py.typed`.
+and types through `py.typed`. The `association` option accepts
+`{"type": "MEDIA_ALBUM", "parent": message_or_key, "message_index": 0}` to
+populate `MessageContextInfo.messageAssociation`. The "HD" shorthand selects
+the image or video dual-upload enum for a regular image or non-GIF video; it
+does not create a second upload by itself.
 
-### `WhatsAppClient` method summary
+### `WAClient` method summary
 
 | Group | Public methods |
 | --- | --- |
-| Connection | `connect()`, `request_pairing_code(phone_number, *, safety=False) -> str | None`, `disconnect()` |
+| Connection | `connect()`, `request_pairing_code(phone_number, *, safety=False) -> str | None`, `disconnect()`, `destroy()` |
 | Events | `on(event, listener)`, `once(event, listener)`, `off(event, listener)`, `remove_all_listeners(event=None)`, `wait_for(event, *, predicate=None, timeout_s=None)`, `iter_messages()` |
 | Event buffering | `buffer()`, `await flush() -> bool`, `process(handler) -> remover`, `create_buffered_function(work) -> wrapper` |
 | Contacts and groups | `get_contact(jid)`, `get_display_name(jid)`, `resolve_group_name(jid)` |
@@ -982,8 +1046,9 @@ Specific exceptions live in `pyleys.exceptions`:
 | `PyLeysError` | Base error. |
 | `ConnectionError` | Base for connection and transport failures. |
 | `TransportError`, `HandshakeError` | WebSocket transport or Noise/login handshake failure. |
+| `QueryTimeoutError`, `QueryConflictError` | A query timeout (status 408) or reuse of an in-flight ID (status 409); both inherit `QueryError`. |
 | `ProtocolError`, `DecodeError`, `EncodeError` | Protocol and binary-node decode/encode failures. |
-| `AuthError` | Auth load/save failure. |
+| `AuthError`, `AuthFileCorruptError` | Auth load/save failure; corrupt auth JSON has a dedicated subtype. Existing auth files are backed up as `.bak` when rewritten. |
 | `MessageError`, `SendRejectedError` | Message failure; server rejection exposes `code` and `ack_attrs`. |
 | `MediaError`, `MediaUploadError`, `MediaDownloadError`, `MediaRetryError`, `MediaConversionError` | Media upload, download/decrypt, retry, or FFmpeg conversion failure. |
 | `SignalError`, `AppStateError` | Signal or app-state processing failure; both inherit `PyLeysError`. |
@@ -995,7 +1060,7 @@ Payload validation can also raise `TypeError` or `ValueError` before a request i
 `client.socket` exposes `WASocket` for low-level protocol needs, including
 `send_node()`, `query()`, `group_metadata()`, `get_usync_devices()`,
 `refresh_media_conn()`, and `is_open`. This API uses `BinaryNode` and is closer
-to the wire protocol; most applications should use `WhatsAppClient` methods.
+to the wire protocol; most applications should use `WAClient` methods.
 
 This document describes the currently exported API. Unstable wire-protocol
 details may change without cross-version compatibility.

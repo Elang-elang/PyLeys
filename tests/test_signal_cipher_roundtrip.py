@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from pyleys.auth.state import AuthenticationState
@@ -28,6 +30,44 @@ class MemoryKeyStore:
 
     async def clear(self) -> None:
         self._data.clear()
+
+
+def test_pn_signal_addresses_resolve_to_lid_and_keep_device_id() -> None:
+    state = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+    signal = SignalRepository(state)
+    signal.remember_lid_mapping("6281234567890@s.whatsapp.net", "abc123@lid")
+
+    assert signal.resolve_jid("6281234567890:7@s.whatsapp.net") == "abc123:7@lid"
+    assert signal.jid_to_address("6281234567890:7@s.whatsapp.net") == signal.jid_to_address(
+        "abc123:7@lid"
+    )
+
+
+def test_encrypt_uses_existing_lid_session_when_called_with_pn_jid() -> None:
+    async def run() -> None:
+        alice_state = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+        bob_state = AuthenticationState(creds=init_auth_creds(), keys=MemoryKeyStore())
+        alice = SignalRepository(alice_state)
+        bundle = PreKeyBundle(
+            registration_id=bob_state.creds.registration_id,
+            identity_key=signal_pubkey(bob_state.creds.signed_identity_key.public),
+            signed_pre_key=PreKeyBundleKey(
+                key_id=bob_state.creds.signed_pre_key.key_id,
+                public_key=signal_pubkey(bob_state.creds.signed_pre_key.key_pair.public),
+                signature=bob_state.creds.signed_pre_key.signature,
+            ),
+        )
+
+        alice.remember_lid_mapping("6281234567890@s.whatsapp.net", "abc123@lid")
+        await alice.inject_outgoing_session("abc123@lid", bundle)
+        assert await alice.validate_session("6281234567890@s.whatsapp.net")
+        message_type, ciphertext = await alice.encrypt_message(
+            "6281234567890@s.whatsapp.net", data=b"hello"
+        )
+        assert message_type == "pkmsg"
+        assert ciphertext
+
+    asyncio.run(run())
 
 
 @pytest.mark.asyncio

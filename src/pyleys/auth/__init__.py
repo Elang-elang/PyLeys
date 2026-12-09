@@ -4,6 +4,7 @@ from .backends import SingleFileAuthState, SQLiteAuthState
 from .creds import AuthenticationCreds, Contact, KeyPair, SignedKeyPair
 from .state import AuthenticationState, AuthStatePersistence, SignalKeyStore
 from .store import MultiFileAuthState
+from .transaction import TransactionalSignalKeyStore
 from .utils import init_auth_creds
 
 __all__ = [
@@ -17,5 +18,6 @@ __all__ = [
     "SignalKeyStore",
     "SignedKeyPair",
     "SingleFileAuthState",
+    "TransactionalSignalKeyStore",
     "init_auth_creds",
 ]

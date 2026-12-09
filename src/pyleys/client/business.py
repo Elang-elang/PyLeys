@@ -504,7 +504,12 @@ class _BusinessMixin(_ClientContext):
 
             quoted_message = extract_quoted_message(message, chat_jid=from_jid)
             item = WAMessage(
-                key=WAMessageKey(remote_jid=from_jid, id=message_id, from_me=False),
+                key=WAMessageKey(
+                    remote_jid=from_jid,
+                    id=message_id,
+                    from_me=False,
+                    server_id=child.attrs.get("server_id"),
+                ),
                 message_timestamp=timestamp_s,
                 message=message,
                 quoted_message=quoted_message,

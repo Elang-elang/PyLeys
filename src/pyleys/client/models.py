@@ -23,6 +23,9 @@ class MediaUpload:
 
     media_url: str
     direct_path: str
+    handle: str | None = None
+    file_sha256: bytes | None = None
+    file_length: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

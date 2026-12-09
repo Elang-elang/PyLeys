@@ -163,6 +163,15 @@ class SendOptions(TypedDict, total=False):
     mention_all: bool
     view_once: bool
     status_jid_list: list[str]
+    association: MessageAssociationSpec
+
+
+class MessageAssociationSpec(TypedDict):
+    """WhatsApp message association metadata (for example album or HD upload)."""
+
+    type: str
+    parent: WAMessage | QuotedMessage | WAMessageKey
+    message_index: NotRequired[int]
 
 
 class RelayOptions(TypedDict, total=False):
@@ -175,6 +184,7 @@ class RelayOptions(TypedDict, total=False):
     view_once: bool
     status_jid_list: list[str]
     additional_nodes: list[BinaryNode]
+    association: MessageAssociationSpec
 
 
 class SendPayloadOptions(SendOptions, total=False):

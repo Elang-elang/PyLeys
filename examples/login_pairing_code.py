@@ -4,7 +4,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from pyleys import WhatsAppClient
+from pyleys import WAClient
 
 
 async def main() -> None:
@@ -12,7 +12,7 @@ async def main() -> None:
     phone_number = (
         "6285794219177"  # await asyncio.to_thread(input, "Phone number with country code: ")
     )
-    client, auth_state = await WhatsAppClient.from_auth_folder(str(auth_dir))
+    client, auth_state = await WAClient.from_auth_folder(str(auth_dir))
 
     async def on_creds_update(_creds) -> None:
         await auth_state.save_creds()

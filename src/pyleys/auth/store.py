@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from ..exceptions import AuthError
+from ..exceptions import AuthError, AuthFileCorruptError
 from ..utils import json as bufferjson
 from .creds import AuthenticationCreds
 from .lease import AuthLease
 from .serde import creds_from_dict
 from .state import SignalKeyStore
+from .transaction import TransactionalSignalKeyStore
 from .utils import init_auth_creds
 
 _FILE_LOCKS: dict[Path, asyncio.Lock] = {}
@@ -44,6 +46,10 @@ async def _write_text(path: Path, data: str) -> None:
             os.chmod(temp, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(data)
+            if path.name == "creds.json" and path.exists():
+                backup_path = path.with_name(f"{path.name}.bak")
+                shutil.copyfile(path, backup_path)
+                os.chmod(backup_path, 0o600)
             os.replace(temp, path)
             os.chmod(path, 0o600)
         finally:
@@ -78,7 +84,18 @@ class MultiFileKeyStore:
                 out[key_id] = bufferjson.loads(raw)
             except FileNotFoundError:
                 out[key_id] = None
+            except (ValueError, TypeError, UnicodeError) as exc:
+                raise AuthFileCorruptError(f"auth key file {fn} contains invalid JSON") from exc
         return out
+
+    async def list_ids(self, key_type: str) -> list[str]:
+        prefix = f"{_fix_filename(key_type)}-"
+        paths = await asyncio.to_thread(lambda: list(self._folder.glob(f"{prefix}*.json")))
+        return sorted(
+            path.name[len(prefix) : -5].replace("__", "/").replace("-", ":")
+            for path in paths
+            if path.name.startswith(prefix)
+        )
 
     async def set(self, data: Mapping[str, Mapping[str, Any | None]]) -> None:
         tasks: list[asyncio.Task[None]] = []
@@ -120,7 +137,7 @@ class MultiFileAuthState:
     def __init__(self, folder: Path, creds: AuthenticationCreds) -> None:
         self.folder = folder
         self.creds = creds
-        self.keys: SignalKeyStore = MultiFileKeyStore(folder)
+        self.keys: SignalKeyStore = TransactionalSignalKeyStore(MultiFileKeyStore(folder))
 
     @classmethod
     async def load(cls, folder: str | Path) -> MultiFileAuthState:
@@ -134,10 +151,17 @@ class MultiFileAuthState:
                 lock = _lock_for(creds_path)
                 async with lock:
                     raw = await _read_text(creds_path)
-                d = bufferjson.loads(raw)
+                try:
+                    d = bufferjson.loads(raw)
+                except (ValueError, TypeError, UnicodeError) as exc:
+                    raise AuthFileCorruptError(
+                        f"auth file {creds_path} contains invalid JSON"
+                    ) from exc
                 if not isinstance(d, dict):
-                    raise TypeError("creds.json did not contain an object")
+                    raise AuthFileCorruptError("creds.json did not contain an object")
                 creds = creds_from_dict(d)
+            except AuthFileCorruptError:
+                raise
             except Exception as e:  # pragma: no cover
                 raise AuthError(f"failed to load creds from {creds_path}: {e}") from e
         else:

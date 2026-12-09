@@ -84,24 +84,29 @@ Install from PyPI:
 python -m pip install pyleys
 ```
 
-Optional pretty QR output in the terminal and SVG QR files:
+Install the separate terminal CLI when you want the setup wizard and REPL:
 
 ```bash
-python -m pip install "pyleys[qrcode]"
+python -m pip install pyleys-cli
 ```
+
+The `examples/login_qr.py` and `examples/simple_cli.py` examples can also render
+QR codes as terminal art and SVG with `python -m pip install "pyleys[qrcode]"`.
+The core package's `pyleys[all]` extra includes its optional library dependencies;
+it does not install the separate CLI package.
 
 ## Quickstart
 
 ```python
 import asyncio
 
-from pyleys import Browsers, SocketConfig, make_wa_client
+from pyleys import Devices, SocketConfig, make_wa_client
 
 
 async def main() -> None:
     client = await make_wa_client(
         auth_folder="./auth",
-        config=SocketConfig(browser=Browsers.mac_os("Chrome"), country_code="ID"),
+        config=SocketConfig(browser=Devices.mac_os.chrome(), country_code="ID"),
     )
 
     async def on_update(update) -> None:
@@ -287,17 +292,21 @@ the socket, type, utility, and protocol boundaries stay visible.
 
 ## Examples
 
-Kitchen sink (interactive):
+Install and initialize the separate CLI package:
 
 ```bash
-python examples/demo_app.py --auth ./auth --log-nodes
+python -m pip install pyleys-cli
+pyleys-cli init
+pyleys-cli run --mode repl
 ```
 
-Simple CLI (decrypt + store + send text/media, includes `appsync`):
+`init` creates `PyLeys.toml`; edit its auth, socket, and callback settings before
+running. Use `pyleys-cli run --mode listen` to disable the interactive REPL while
+still listening for messages and dispatching configured callbacks. Callback
+functions receive `(client, MessageUpsert)` and run trusted local Python code.
 
-```bash
-python examples/simple_cli.py --auth ./auth
-```
+For a source example that uses the Python API directly, see
+`examples/simple_cli.py`.
 
 QR-only helper:
 

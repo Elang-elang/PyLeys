@@ -26,8 +26,16 @@ from ..defaults import (
     WA_ADV_ACCOUNT_SIG_PREFIX,
     WA_ADV_DEVICE_SIG_PREFIX,
     WA_ADV_HOSTED_ACCOUNT_SIG_PREFIX,
+    DeviceIdentity,
 )
-from ..exceptions import HandshakeError, MediaRetryError, TransportError
+from ..exceptions import (
+    HandshakeError,
+    MediaRetryError,
+    PairingRequestError,
+    QueryConflictError,
+    QueryTimeoutError,
+    TransportError,
+)
 from ..messages import WAMessageKey
 from ..usync import USyncUserResult, build_usync_iq, extract_device_jids, parse_usync_result
 from ..utils.asyncio import cancel_suppress
@@ -137,6 +145,7 @@ class WASocket:
 
         self._frame_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=64)
         self._closed = False
+        self._destroyed = False
         self._default_handlers_installed = False
         self._connect_lock = asyncio.Lock()
         self._restart_task: asyncio.Task[None] | None = None
@@ -154,6 +163,7 @@ class WASocket:
         self._media_conn: MediaConnInfo | None = None
         self._media_conn_lock = asyncio.Lock()
         self._auth_lease_acquired = False
+        self._pending_queries: set[str] = set()
 
     @property
     def is_open(self) -> bool:
@@ -175,6 +185,8 @@ class WASocket:
 
     async def connect(self) -> None:
         async with self._connect_lock:
+            if self._destroyed:
+                raise TransportError("socket has been destroyed")
             if self.config.version == "latest":
                 self.config.version = await get_latest_version()
 
@@ -259,10 +271,7 @@ class WASocket:
             raise TransportError("connect the socket before requesting a pairing code")
 
         code = Crockford32().encode(secrets.token_bytes(5))
-        self.auth.creds.pairing_code = code
-        self.auth.creds.me = Contact(id=jid_encode(phone, "s.whatsapp.net"), name="~")
-        await self.events.emit("creds.update", self.auth.creds)
-
+        phone_jid = jid_encode(phone, "s.whatsapp.net")
         salt = secrets.token_bytes(32)
         iv = secrets.token_bytes(16)
         key = derive_pairing_code_key(code, salt)
@@ -272,7 +281,7 @@ class WASocket:
             + aes_encrypt_ctr(self.auth.creds.pairing_ephemeral_key_pair.public, key=key, iv=iv)
         )
         platform_id = _companion_platform_id(self.config.browser)
-        await self.send_node(
+        response = await self.query(
             BinaryNode(
                 tag="iq",
                 attrs={
@@ -285,7 +294,7 @@ class WASocket:
                     BinaryNode(
                         tag="link_code_companion_reg",
                         attrs={
-                            "jid": self.auth.creds.me.id,
+                            "jid": phone_jid,
                             "stage": "companion_hello",
                             "should_show_push_notification": "true",
                         },
@@ -304,14 +313,42 @@ class WASocket:
                             BinaryNode(
                                 tag="companion_platform_display",
                                 attrs={},
-                                content=f"{self.config.browser[1]} ({self.config.browser[0]})",
+                                content=(
+                                    self.config.browser.pairing_display
+                                    if isinstance(self.config.browser, DeviceIdentity)
+                                    else _pairing_platform_display(*self.config.browser)
+                                ),
                             ),
                             BinaryNode(tag="link_code_pairing_nonce", attrs={}, content="0"),
                         ],
                     )
                 ],
-            )
+            ),
+            timeout_s=self.config.connect_timeout_s,
         )
+        if response.attrs.get("type") != "result":
+            code_raw = response.attrs.get("code")
+            error_node = _child(response, "error")
+            attrs = error_node.attrs if error_node else response.attrs
+            code_raw = code_raw or attrs.get("code")
+            text = attrs.get("text") or attrs.get("reason")
+            backoff = attrs.get("backoff") or attrs.get("retry_after")
+            try:
+                status_code = int(code_raw) if code_raw else None
+            except ValueError:
+                status_code = None
+            category = _pairing_rejection_category(status_code, text)
+            raise PairingRequestError(
+                f"pairing-code request rejected ({status_code or 'unknown'}: {text or 'no reason supplied'}; {category})",
+                code=status_code,
+                text=text,
+                backoff=backoff,
+                category=category,
+            )
+
+        self.auth.creds.pairing_code = code
+        self.auth.creds.me = Contact(id=phone_jid, name="~")
+        await self.events.emit("creds.update", self.auth.creds)
         return code
 
     async def close(
@@ -354,8 +391,21 @@ class WASocket:
                 finally:
                     await self._release_auth_lease()
 
+    async def destroy(self) -> None:
+        """Permanently stop this socket and release its listeners and transport."""
+        if self._destroyed:
+            return
+        self._destroyed = True
+        await cancel_suppress(self._restart_task)
+        self._restart_task = None
+        try:
+            await self.close()
+        finally:
+            self.events.remove_all_listeners()
+            await self.events.close()
+
     def _schedule_auto_reconnect(self) -> None:
-        if not self.config.auto_reconnect:
+        if self._destroyed or not self.config.auto_reconnect:
             return
         task = self._reconnect_task
         if task and not task.done() and task is not asyncio.current_task():
@@ -385,6 +435,8 @@ class WASocket:
 
     async def restart(self, *, delay_s: float = 0.2) -> None:
         # Best-effort: close current connection and reconnect.
+        if self._destroyed:
+            raise TransportError("socket has been destroyed")
         await self.close()
         await asyncio.sleep(delay_s)
         try:
@@ -410,14 +462,21 @@ class WASocket:
         if "id" not in node.attrs:
             node.attrs["id"] = self._next_tag()
         msg_id = node.attrs["id"]
+        if msg_id in self._pending_queries:
+            raise QueryConflictError(f"query id is already pending: {msg_id}")
 
         # Register waiter before sending to avoid missing fast responses.
         event = f"{DEF_TAG_PREFIX}{msg_id}"
         fut = self.events.wait_for_future(event)
-        await self.send_node(node)
+        self._pending_queries.add(msg_id)
         try:
-            res = await asyncio.wait_for(fut, timeout=timeout_s)
+            await self.send_node(node)
+            try:
+                res = await asyncio.wait_for(fut, timeout=timeout_s)
+            except TimeoutError as exc:
+                raise QueryTimeoutError(f"query {msg_id} timed out after {timeout_s:g}s") from exc
         finally:
+            self._pending_queries.discard(msg_id)
             self.events._remove_waiter_future(event, fut)
         if not isinstance(res, BinaryNode):
             raise TransportError(f"unexpected query response type: {type(res).__name__}")
@@ -842,9 +901,12 @@ class WASocket:
                 await self.events.emit("frame.bytes", frame)
                 try:
                     node = decode_binary_node(frame)
-                except Exception:
-                    # Keep raw visibility for debugging.
+                except Exception as exc:
                     await self.events.emit("frame.decode_error", frame)
+                    self._spawn(
+                        self.close(last_disconnect=exc, reconnect=True),
+                        name="pyleys.close_on_decode_error",
+                    )
                     return
 
                 await self.events.emit("node", node)
@@ -1863,8 +1925,43 @@ def _node_bytes(node: BinaryNode | None, name: str) -> bytes:
     return bytes(node.content)
 
 
-def _companion_platform_id(browser: tuple[str, str]) -> str:
-    os_name, browser_name = browser
+def _pairing_rejection_category(code: int | None, text: str | None) -> str:
+    reason = (text or "").lower()
+    if code == 429 and "rate-overlimit" in reason:
+        return "rate_limited"
+    if code == 452 and "feature-not-available" in reason:
+        return "phone_pairing_unavailable"
+    if code == 400 and "bad-request" in reason:
+        return "ambiguous_bad_request"
+    if code == 405 or "client-outdated" in reason or "inactive-upgrade" in reason:
+        return "client_compatibility"
+    if any(
+        marker in reason
+        for marker in ("invalid-platform", "unsupported-platform", "unsupported-device", "invalid-device")
+    ):
+        return "device_profile_rejected"
+    return "server_rejected" if code is not None or text else "unknown"
+
+
+def _pairing_platform_display(os_name: str, browser_name: str) -> str:
+    if browser_name == "Desktop":
+        browser_name = "Safari" if os_name == "Mac OS" else "Chrome"
+    elif browser_name == "App":
+        browser_name = "Chrome" if os_name == "Android" else "Safari"
+    os_name = {"Ubuntu": "Linux", "Chrome OS": "Linux", "iPad": "iOS"}.get(os_name, os_name)
+    return f"{browser_name} ({os_name})"
+
+
+def _companion_platform_id(browser: tuple[str, str] | DeviceIdentity) -> str:
+    if isinstance(browser, DeviceIdentity):
+        os_name, browser_name = browser.os_name, browser.browser_name
+        if browser.device_kind == "App":
+            # Native Android pairing IDs require app attestation, which PyLeys does not implement.
+            return "9"
+        if browser.browser_name == "Desktop" and browser.agent_platform == "MACOS":
+            return "c"
+    else:
+        os_name, browser_name = browser
     if browser_name == "Desktop":
         return "8" if os_name == "Windows" else "7"
     return {

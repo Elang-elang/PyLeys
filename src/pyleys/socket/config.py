@@ -3,21 +3,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from ..defaults import DEFAULT_WS_URL, BrowserIdentity, Browsers
+from ..defaults import DEFAULT_WS_URL, BrowserIdentity, Browsers, DeviceIdentity
 
 
 @dataclass(slots=True)
 class SocketConfig:
     """WebSocket identity, timing, history-sync, and reconnect settings.
 
-    ``browser`` is the WhatsApp Web client identity tuple. ``version="latest"``
-    fetches the current WhatsApp Web revision on first connect. Timeout and
-    interval values are expressed in seconds.
+    Prefer a typed profile such as ``Devices.windows.desktop()`` or
+    ``Devices.android.app()`` for ``browser``. ``Browsers`` helpers remain
+    available for legacy ``(operating_system, browser_name)`` identities.
+    ``version="latest"`` fetches the current WhatsApp Web revision on first
+    connect. Timeout and interval values are expressed in seconds.
     """
 
     ws_url: str = DEFAULT_WS_URL
     version: tuple[int, int, int] | Literal["latest"] = "latest"
-    browser: BrowserIdentity = field(default_factory=Browsers.mac_os)
+    browser: BrowserIdentity | DeviceIdentity = field(default_factory=Browsers.mac_os)
     country_code: str = "US"
 
     connect_timeout_s: float = 20.0

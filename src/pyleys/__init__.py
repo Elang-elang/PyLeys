@@ -14,10 +14,11 @@ from .client import (
     WhatsAppClient,
     make_wa_client,
 )
-from .defaults import BrowserIdentity, Browsers
+from .defaults import BrowserIdentity, Browsers, DeviceIdentity, Devices
 from .exceptions import (
     AppStateError,
     AuthError,
+    AuthFileCorruptError,
     ConnectionError,
     DecodeError,
     EncodeError,
@@ -28,8 +29,12 @@ from .exceptions import (
     MediaRetryError,
     MediaUploadError,
     MessageError,
+    PairingRequestError,
     ProtocolError,
     PyLeysError,
+    QueryConflictError,
+    QueryError,
+    QueryTimeoutError,
     SendRejectedError,
     SignalError,
     SignalMacError,
@@ -63,6 +68,7 @@ from .types import (
     ListSpec,
     MediaInput,
     MediaUpdate,
+    MessageAssociationSpec,
     MessageContent,
     NativeFlowSpec,
     ProductSnapshotSpec,
@@ -82,6 +88,7 @@ WAClient = WhatsAppClient
 __all__ = [
     "AppStateError",
     "AuthError",
+    "AuthFileCorruptError",
     "AuthStatePersistence",
     "AuthenticationState",
     "BinaryNode",
@@ -101,6 +108,8 @@ __all__ = [
     "ContactInfo",
     "DecodeError",
     "DecryptedMessage",
+    "DeviceIdentity",
+    "Devices",
     "EncodeError",
     "EventError",
     "EventHandler",
@@ -122,6 +131,7 @@ __all__ = [
     "MediaUpdate",
     "MediaUpload",
     "MediaUploadError",
+    "MessageAssociationSpec",
     "MessageBuilder",
     "MessageContent",
     "MessageError",
@@ -131,10 +141,14 @@ __all__ = [
     "NativeFlowSpec",
     "NewsletterMetadata",
     "NewsletterPicture",
+    "PairingRequestError",
     "ProductSnapshotSpec",
     "ProductSpec",
     "ProtocolError",
     "PyLeysError",
+    "QueryConflictError",
+    "QueryError",
+    "QueryTimeoutError",
     "QuotedMessage",
     "RelayOptions",
     "RichHtmlSpec",
@@ -158,4 +172,4 @@ __all__ = [
     "make_wa_client",
 ]
 
-__version__ = "0.1.5b0"
+__version__ = "0.1.5b5"

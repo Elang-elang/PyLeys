@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .browsers import BrowserIdentity, Browsers
+from .browsers import BrowserIdentity, Browsers, DeviceIdentity, Devices
 from .constants import (
     DEFAULT_CLIENT_DEVICE,
     DEFAULT_CLIENT_OS_BUILD_NUMBER,
@@ -45,4 +45,6 @@ __all__ = [
     "WA_CERT_SERIAL",
     "BrowserIdentity",
     "Browsers",
+    "DeviceIdentity",
+    "Devices",
 ]

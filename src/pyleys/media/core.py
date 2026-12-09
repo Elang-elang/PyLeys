@@ -44,6 +44,15 @@ _MEDIA_PATH_MAP: dict[str, str] = {
     "md-msg-hist": "/mms/md-app-state",
     "md-app-state": "",
 }
+_NEWSLETTER_MEDIA_PATH_MAP = {
+    "audio": "/newsletter/newsletter-audio",
+    "gif": "/newsletter/newsletter-gif",
+    "image": "/newsletter/newsletter-image",
+    "ptt": "/newsletter/newsletter-ptt",
+    "ptv": "/newsletter/newsletter-ptv",
+    "sticker": "/newsletter/newsletter-sticker",
+    "video": "/newsletter/newsletter-video",
+}
 
 _MEDIA_HKDF_KEY_MAPPING: dict[str, str] = {
     "audio": "Audio",
@@ -143,8 +152,19 @@ def _b64_for_upload(raw: bytes) -> str:
     return b64.replace("+", "-").replace("/", "_").rstrip("=")
 
 
-def build_upload_url(*, hostname: str, auth: str, media_type: str, file_enc_sha256: bytes) -> str:
-    path = _MEDIA_PATH_MAP.get(media_type)
+def build_upload_url(
+    *,
+    hostname: str,
+    auth: str,
+    media_type: str,
+    file_enc_sha256: bytes,
+    newsletter: bool = False,
+) -> str:
+    path = (
+        _NEWSLETTER_MEDIA_PATH_MAP.get(media_type, _MEDIA_PATH_MAP.get(media_type))
+        if newsletter
+        else _MEDIA_PATH_MAP.get(media_type)
+    )
     if path is None:
         raise ValueError(f"unsupported media_type for upload: {media_type!r}")
 

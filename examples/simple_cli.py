@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 from pathlib import Path
 
-from pyleys import WhatsAppClient
+from pyleys import WAClient
 from pyleys.exceptions import SendRejectedError
 from pyleys.socket import ConnectionUpdate
 
@@ -38,7 +38,7 @@ async def main() -> None:
     args = ap.parse_args()
 
     auth_dir = Path(args.auth).expanduser().resolve()
-    client, auth_state = await WhatsAppClient.from_auth_folder(str(auth_dir))
+    client, auth_state = await WAClient.from_auth_folder(str(auth_dir))
 
     async def on_update(update: ConnectionUpdate) -> None:
         if update.connection:
@@ -73,7 +73,7 @@ async def main() -> None:
         await auth_state.save_creds()
 
     async def on_msg(ev) -> None:
-        # `ev` is a dict emitted by WhatsAppClient._on_message_stanza
+        # `ev` is a dict emitted by WAClient._on_message_stanza
         chat = ev.get("chat_jid")
         sender = ev.get("sender_jid")
         text = ev.get("text")

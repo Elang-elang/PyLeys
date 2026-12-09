@@ -9,10 +9,21 @@ All notable changes to PyLeys are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.5b5] - 2026-12-09
+
+### Changed
+
+- Device and browser profiles have been tested successfully for WhatsApp linking. Documentation now recommends `Devices` for `SocketConfig.browser` and retains `Browsers` as the legacy tuple API.
+- Public API documentation and examples use `WAClient` as the high-level client name.
+
 # [0.1.5b0] - 2026-12-06
 
 ### Added
 
+- `Devices` profiles for desktop, app, and browser identities across Windows, Mac OS, Ubuntu/Linux, Chrome OS, Android, iOS, and iPad; legacy `Browsers` tuples remain supported.
+- Standalone `pyleys-cli` distribution with `init`/`run`, a TOML configuration, and message callbacks.
+- Socket `destroy()` lifecycle, typed 408/409 query errors, isolated internal handler failures, `.bak` auth backups, corrupt-auth errors, key-store enumeration/transactions, and `MessageAssociation` metadata on protobuf send/relay.
+- Newsletter raw-media uploads and channel post edit/delete payloads; `WAMessageKey.server_id` carries the channel server ID.
 - `get_latest_version()` fetches the current WhatsApp Web version from `sw.js`; `SocketConfig.version` now resolves `"latest"` on first connection.
 - `EventError` replaces the old `EventEmitterError` public name.
 - Optional FFmpeg-based media normalization and waveform generation for outgoing media, with `MediaConversionError` for tool failures.
@@ -24,6 +35,12 @@ All notable changes to PyLeys are documented here. The format follows
 - Incoming message processing is bounded and applies receive backpressure; background task failures are reported through hierarchical error events.
 - Failed handshakes reset the partial socket, persistent auth has an exclusive cross-process lease, and auth files use unpredictable exclusive temporary writes.
 - Outgoing media paths are staged, encrypted, and uploaded in bounded chunks. FFmpeg normalization is optional; download behavior is unchanged.
+
+### Fixed
+
+- Windows Desktop now advertises `WIN_HYBRID`; browser profiles stay on `WEB_BROWSER`, App payloads omit `webInfo`, and pairing displays use browser/OS labels.
+
+- Signal session lookup now resolves mapped phone-number JIDs to LIDs for every message variant and reports failed pre-key setup before encryption.
 
 # [0.1.0a2] - 2026-11-29
 
